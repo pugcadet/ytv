@@ -18,6 +18,7 @@ const refreshYouTubeTabs = async () => {
 };
 
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
+  try { await chrome.storage.local.remove("hsCards"); } catch {} // (1.62's Hearthstone card list: no longer used)
   const { cfg } = await SW.load();
   await chrome.storage.local.set({ cfg: SW.sanitizeConfig(cfg) });
   if (reason === "update") refreshYouTubeTabs();
@@ -174,6 +175,51 @@ const CHAT_WS = "wss://irc-ws.chat.twitch.tv:443"; // (also SW.TWITCH_CHAT_WS)
 const EMOTE_API = { bttv: "https://api.betterttv.net/3/cached/", ffz: "https://api.frankerfacez.com/v1/", stv: "https://7tv.io/v3/" };
 const EMOTE_ID = /^[\w-]{1,40}$/;
 const RECENT_API = "https://recent-messages.robotty.de/api/v2/recent-messages/"; // a public service that keeps the last chat lines of a channel
+// Extensions (Settings → Twitch): Twitch's pages refuse to be shown inside another site. For the one YouTube tab where YTV
+// asks, and only for frames coming from Twitch (twitch.tv, ext-twitch.tv), that refusal is lifted, so Twitch's full page
+// and the streamer's extensions can load inside YTV. Only with your OK (asked when you switch Extensions on); the rule
+// is the browser's own, lives only as long as the tab or the browser session, and touches nothing else.
+const TW_FULL_ORIGINS = ["https://*.twitch.tv/*", "https://*.ext-twitch.tv/*"];
+const twFull = async (sender, on) => {
+  const tab = sender && sender.tab && sender.tab.id;
+  if (!Number.isInteger(tab) || tab < 1) return { ok: false, error: "no tab id (" + String(tab) + ")" };
+  if (!sender.url || !sender.url.startsWith("https://www.youtube.com/")) return { ok: false, error: "not from youtube.com (" + String(sender.url || "").slice(0, 60) + ")" };
+  // (each part on its own, so the answer says which one is missing)
+  const has = {};
+  for (const o of TW_FULL_ORIGINS) has[o] = await chrome.permissions.contains({ origins: [o] }).catch(() => false);
+  const missing = TW_FULL_ORIGINS.filter((o) => !has[o]);
+  if (missing.length) return { ok: false, error: "no-access: " + missing.join(", ") };
+  // (Chrome's rule numbers must stay small, and tab numbers can be huge: each tab gets its own small block of three,
+  // remembered for this browser session)
+  const base = await ruleBase(tab), [ID_PAGE, ID_QUIET, ID_PICS] = [base * 3 - 2, base * 3 - 1, base * 3];
+  const rule = { id: ID_PAGE, priority: 1, action: { type: "modifyHeaders", responseHeaders: [
+      { header: "content-security-policy", operation: "remove" }, { header: "x-frame-options", operation: "remove" }] },
+    condition: { tabIds: [tab], requestDomains: ["twitch.tv", "ext-twitch.tv"], resourceTypes: ["sub_frame"] } };
+  // and, in that tab, the page's own chat connection (YTV shows the chat itself) and Twitch's usage tracking are not
+  // made by Twitch's page: less work, less memory, nothing sent about you. The extensions' own data still flows.
+  const quiet = { id: ID_QUIET, priority: 1, action: { type: "block" },
+    condition: { tabIds: [tab], initiatorDomains: ["twitch.tv"], requestDomains: ["irc-ws.chat.twitch.tv", "spade.twitch.tv"], resourceTypes: ["websocket", "xmlhttprequest", "ping", "other"] } };
+  // the hidden page's pictures (side bar, chat emotes, avatars, previews) aren't fetched either; the stream and the
+  // extensions' own pictures come from elsewhere
+  const pics = { id: ID_PICS, priority: 1, action: { type: "block" },
+    condition: { tabIds: [tab], initiatorDomains: ["www.twitch.tv"], requestDomains: ["static-cdn.jtvnw.net"], resourceTypes: ["image"] } };
+  const ids = [ID_PAGE, ID_QUIET, ID_PICS];
+  try { await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: ids, addRules: on ? [rule, quiet, pics] : [] }); return { ok: true }; }
+  catch (e) {
+    // the extra trims are a nicety: if Chrome refuses them, the page itself still gets in
+    try { await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: ids, addRules: on ? [rule] : [] }); return { ok: true, note: "trims refused: " + String(e && e.message || e).slice(0, 160) }; }
+    catch (e2) { return { ok: false, error: "rule refused: " + String(e2 && e2.message || e2).slice(0, 200) }; }
+  }
+};
+const ruleBase = async (tab) => {
+  const k = "twRule:" + tab, r = await chrome.storage.session.get(["twRuleNext", k]).catch(() => ({}));
+  if (Number.isInteger(r[k]) && r[k] > 0) return r[k];
+  const n = Math.max(1, (r.twRuleNext | 0) + 1); await chrome.storage.session.set({ twRuleNext: n, [k]: n }).catch(() => {}); return n;
+};
+chrome.tabs.onRemoved.addListener(async (tab) => {
+  const k = "twRule:" + tab, r = await chrome.storage.session.get(k).catch(() => ({})), b = r[k];
+  if (Number.isInteger(b) && b > 0) { chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [b * 3 - 2, b * 3 - 1, b * 3] }).catch(() => {}); chrome.storage.session.remove(k).catch(() => {}); }
+});
 const getJson = async (url) => { const r = await fetch(url, { credentials: "omit" }); if (!r.ok) throw new Error(String(r.status)); return r.json(); };
 const emoteCache = new Map(); // key → { at, list }
 const cachedEmotes = async (key, load) => {
@@ -262,6 +308,7 @@ chrome.runtime.onConnect.addListener((port) => {
 // Messages from YTV's own pages and its copy in your YouTube tabs only (websites can't send these).
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !msg || typeof msg !== "object") return;
+  if (msg.ytv === "twFull") { twFull(sender, !!msg.on).then(sendResponse); return true; }
   if (msg.ytv === "twitchLive" && Array.isArray(msg.logins)) { twitchLive(msg.logins).then(sendResponse); return true; }
   if (msg.ytv === "twitchVods" && typeof msg.login === "string") { twitchVods(msg.login).then(sendResponse); return true; }
   if (msg.ytv === "twitchSearch" && typeof msg.q === "string" && msg.q.length <= 60) { twitchSearch(msg.q).then(sendResponse); return true; }

@@ -631,6 +631,18 @@
           pick("Order", "tv.twitch.sort", [["yours", "My order"], ["viewers", "Most viewers first"]]),
           pick("Quality", "tv.twitch.quality", [["chunked", "Source (best)"], ["1080p60", "1080p60"], ["720p60", "720p60"], ["720p30", "720p"], ["480p30", "480p"], ["360p30", "360p"], ["auto", "Auto"], ["keep", "Last one I picked"]],
             "The best qualities need you signed in to twitch.tv."),
+          pick("Volume levelling", "tv.twitch.level", [["auto", "Automatic"], ["boost", "Fixed boost"], ["off", "Off"]],
+            "Twitch doesn't level streams the way YouTube does. Automatic listens and keeps every stream near the same loudness as YouTube, quiet or loud; Fixed boost lifts every stream by the amount below; Off plays it as the streamer sent it. From the next stream you open."),
+          slider("Fixed boost", "Used when levelling is set to Fixed boost.", { min: 0, max: 12, step: 1, path: "tv.twitch.loud", fmt: (n) => (n ? "+" + n + " dB" : "None") }),
+          row("Extensions", (() => { const esw = switchEl(tw.ext, async (v) => {
+            if (v) { let ok = false; try { ok = await chrome.permissions.request({ origins: ["https://*.twitch.tv/*", "https://*.ext-twitch.tv/*"] }); } catch {}
+              if (!ok) { esw.querySelector("input").checked = false; return; } }
+            tw.ext = v; await save(); render(); }, "Extensions"); return esw; })(),
+            "Shows a streamer's Twitch extensions, such as Hearthstone Deck Tracker. Only for streamers that use them: Streams play in the light player; the first time you watch someone, YTV quietly loads Twitch's full page out of sight (the only place extensions load) to see whether they use any, and only switches if they do. Looked at again after two weeks for streamers without. Twitch's pages normally refuse to be shown inside another site, so for YTV's tab the browser is allowed to show them.", true, ["tv.twitch.ext"]),
+          tw.ext ? toggle("Debug", "A small box on the stream (bottom left) with what YTV decides about extensions, step by step, and a Copy button. For finding out what goes wrong.", "tv.twitch.debug") : null,
+          tw.ext ? (() => { const seen = Object.entries(tw.extSeen || {}), on = seen.filter(([, x]) => x[0] === 1).map(([k]) => k);
+            return row("Streamers with extensions", h("button", { type: "button", text: "Check again", disabled: !seen.length, onclick: async () => { tw.extSeen = {}; await save(); render(); } }),
+              on.length ? on.join(", ") + ` (${seen.length - on.length} without)` : seen.length ? `None of the ${seen.length} streamers you've watched so far.` : "Found out as you watch.", false, ["tv.twitch.extSeen"]); })() : null,
           toggle("Show who’s offline", "Greyed out at the end. Click one for past broadcasts.", "tv.twitch.offline")),
         card({ title: "Chat", area: "chatv chatp" }, "Read only, and only connected while you can see it.",
           withKey(pick("Chat shows", "tv.twitch.chat.where", [["video", "Over the video"], ["panel", "In the list"]], "Shift+O moves it to the other place.", true), "comments"),
@@ -789,7 +801,9 @@
       card({ title: "Size and motion", area: "top panel rows tabs" }, null,
         number("Size", "Scales everything YTV shows.", { min: 25, max: 400, step: 5, path: "tv.uiScale", unit: "%" }),
         toggle("Animations", null, "tv.motion"),
-        toggle("Follow Reduce motion", "No animations when your computer asks for less motion.", "tv.motionSystem")));
+        toggle("Follow Reduce motion", "No animations when your computer asks for less motion.", "tv.motionSystem"),
+        pick("Battery saver", "tv.battery", [["auto", "On battery"], ["on", "Always"], ["off", "Never"]],
+          "No blur behind the list and bars, the play bar's line moves in small steps, no stream loaded ahead, no gliding chat, Twitch checked half as often.")));
   };
   // The channel overview (G): which layout
   const GUIDE_LAYOUTS = [["posters", "Poster wall", "Small cards with what’s next."], ["cards", "Cards", "Bigger cards with what’s on."],
@@ -837,6 +851,7 @@
           "1080p Premium needs YouTube Premium; otherwise it plays 1080p."),
         toggle("Skip ads", "Presses YouTube’s Skip button on an ad for you.", "tv.autoSkip")),
       card("Controls", null,
+        slider("Hide after", "The bars, the play bar and the mouse pointer go this long after you last moved the mouse or pressed a key (while it plays).", { min: 400, max: 8000, step: 100, path: "tv.hideMs", fmt: (n) => (n / 1000).toFixed(1).replace(/\.0$/, "") + " s" }),
         toggle("Swipe for next and previous", "Two fingers sideways on the video: left for the next video, right for the previous one.", "tv.swipeNav"),
         toggle("YTV play bar", "YTV’s own bar for play, volume, time, quality and full screen. Off: YouTube’s own bar is back.", "tv.ownBar"),
         pick("Play bar style", "tv.barStyle", [["corners", "Corners"], ["pill", "Floating pill"], ["line", "Line only"]], "Corners: play and volume left, quality and full screen right. Floating pill: everything in one pill in the middle. Line only: just the line and the time; the rest is on the keys and the ⋯ menu."),
@@ -849,7 +864,12 @@
         toggle("Tabs at the top", null, "tv.gridTabs"),
         pick("Scroll to open", "tv.gridScroll", [["easy", "Light"], ["normal", "Normal"], ["firm", "Firm"], ["off", "Off (V and ∨ only)"]]),
         slider("Close at the top", "Rest the mouse at the top of the screen to close it. 0: off.", { min: 0, max: 40, step: 2, path: "tv.gridTopZone", fmt: (n) => (n ? n + "%" : "Off") }),
-        slider("Videos per row", null, { min: 2, max: 8, step: 1, path: "tv.fsGridCols", fmt: (n) => String(n) })));
+        slider("Videos per row", null, { min: 2, max: 8, step: 1, path: "tv.fsGridCols", fmt: (n) => String(n) }),
+        slider("Grow under the mouse", "How much a video grows when you point at it. 0: just the ring.", { min: 0, max: 12, step: 1, path: "tv.gridGrow", fmt: (n) => (n ? n + "%" : "Off") })),
+      card({ title: "Tabs" }, null,
+        slider("Size", "Their text grows with them.", { min: 24, max: 120, step: 2, path: "tv.gridTabPx", fmt: (n) => n + " px" }),
+        slider("Distance from the top", null, { min: 0, max: 400, step: 4, path: "tv.gridTabTop", fmt: (n) => n + " px" }),
+        slider("Roundness", "0: square corners. 100: fully round ends.", { min: 0, max: 100, step: 5, path: "tv.gridTabRound", fmt: pct })));
   };
   const fixedKey = (k, what) => h("li", {}, h("kbd", { text: k }), h("span", { text: " " + what }));
   const renderKeys = () => page("Keyboard", null, keysCard(),

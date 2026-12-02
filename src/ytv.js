@@ -70,6 +70,7 @@
   // Creators found to post music (YouTube's category says so once a video plays) stay out of the lineups.
   const musicBy = new Set(lsGet("hush:tv:musicby", []).filter((x) => typeof x === "string" && x));
   const musicLike = (v) => !!v && (SW.yt.isMusic(v) || (!!creatorKey(v.creator) && musicBy.has(creatorKey(v.creator))) || (!!creatorKey(v.channel) && musicBy.has(creatorKey(v.channel))));
+  try { localStorage.removeItem("ytv:hsdecks"); } catch {} // (1.62's Hearthstone decks: no longer used)
   const played = new Set(JSON.parse(sessionStorage.getItem("hush:tv:played") || "[]").filter((x) => ID_RE.test(x)));
   const remember = (id) => { played.add(id); try { sessionStorage.setItem("hush:tv:played", JSON.stringify([...played].slice(-300))); } catch {} };
 
@@ -109,7 +110,7 @@
   // Videos YTV has played before (kept across sessions, for "skip videos I've seen").
   const seen = new Set(lsGet("hush:tv:seen", []).filter((x) => ID_RE.test(x)));
   // A video only counts as watched (greyed in the list, left out of later lineups) once you've really watched some of it.
-  const WATCHED_SECONDS = 25, WATCHED_FRACTION = 0.3;
+  const WATCHED_SECONDS = 25, WATCHED_FRACTION = 0.2; // (seen: a fifth of it watched, or to the end. The seconds only count when a video's length isn't known)
   // Sorting (S): on, watched videos grey out, fold away under "Watched" and leave up next. Off, the list is just a list:
   // nothing greys, folds, moves or goes. Switching it never rearranges what's there; it counts from that moment on.
   const sortOff = () => !!(cfg && cfg.tv.keepOrder);
@@ -356,8 +357,10 @@
     return v;
   };
   const watchCache = new Map(), watchParsed = new Map();
-  const watchPage = (id) => lru(watchCache, id, () => ytFetch(`/watch?v=${id}`).catch(() => ""), 6);
-  const watchData = (id) => lru(watchParsed, id, () => watchPage(id).then((html) => ({ data: embeddedJson(html, "ytInitialData") || {}, pr: embeddedJson(html, "ytInitialPlayerResponse") || {} })).catch(() => ({ data: {}, pr: {} })), 8);
+  // (a watch page is a megabyte or more of text: only the last few are kept, and they go after a while)
+  const watchPage = (id) => lru(watchCache, id, () => ytFetch(`/watch?v=${id}`).catch(() => ""), 3);
+  const watchData = (id) => lru(watchParsed, id, () => watchPage(id).then((html) => ({ data: embeddedJson(html, "ytInitialData") || {}, pr: embeddedJson(html, "ytInitialPlayerResponse") || {} })).catch(() => ({ data: {}, pr: {} })), 4);
+  setInterval(() => { if (document.hidden) { watchCache.clear(); watchParsed.clear(); } }, 10 * 60000); // (the tab in the background: freed)
   /** Similar videos for "More like this": the related list from that video's page. */
   const similarTo = async (id) => {
     try { return extractVideos((await watchData(id)).data.contents?.twoColumnWatchNextResults?.secondaryResults || {}); }
@@ -510,6 +513,12 @@
   const resumed = location.pathname === "/watch" && readSession();
   // a stream was on over another YouTube page (Twitch needs no video page): a reload brings it back too
   const resumedTw = !resumed && (() => { const ss = readSession(); const v = ss && ss.queue[Math.max(0, ss.pos | 0)]; return v && v.tw ? ss : null; })();
+  // no session to carry on (YTV updated, a new tab, the browser restarted): what you'd lined up comes back the first time
+  // you tune to that channel again (for up to a day)
+  let bootNx = !resumed && !resumedTw ? (() => { const b = lsGet("ytv:upnext", null);
+    if (!b || typeof b.col !== "string" || !Array.isArray(b.items) || !(Date.now() - (Number(b.at) || 0) < 24 * 3600 * 1000)) return null;
+    const items = b.items.filter((x) => x && typeof x === "object" && ID_RE.test(x.id) && !x.tw).slice(0, 80);
+    return items.length ? { col: b.col, items } : null; })() : null;
   if (resumed) {
     SW.tvActive = true;
     document.documentElement.classList.add("ytv");
@@ -565,6 +574,8 @@
     /* full screen, nobody touched anything, yet YouTube put its controls up by itself: they stay away */
     html.ytv.ytv-still .ytp-chrome-bottom, html.ytv.ytv-still .ytp-gradient-bottom { opacity: 0 !important; pointer-events: none !important; }
     html.ytv.ytv-still #movie_player, html.ytv.ytv-still #movie_player * { cursor: none !important; }
+    html.ytv.ytv-nocur, html.ytv.ytv-nocur body, html.ytv.ytv-nocur #movie_player, html.ytv.ytv-nocur #movie_player * { cursor: none !important; }
+    html.ytv.ytv-nocur.ytv-curb, html.ytv.ytv-nocur.ytv-curb body, html.ytv.ytv-nocur.ytv-curb #movie_player, html.ytv.ytv-nocur.ytv-curb #movie_player * { cursor: url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7") 0 0, none !important; }
     html.ytv ytd-page-manager { margin: 0 !important; padding: 0 !important; }
     html.ytv ytd-watch-flexy, html.ytv ytd-watch-flexy #columns, html.ytv ytd-watch-flexy #primary,
     html.ytv ytd-watch-flexy #primary-inner { display: block !important; container-type: normal !important; margin: 0 !important;
@@ -591,6 +602,9 @@
   // Colours come from your TV theme (settings): --acc (accent) and --pnl (panel).
   const CSS = `
     :host{all:initial}
+    .tv.eco{--palpha:95%!important;--talpha:88%!important}
+    .tv.eco,.tv.eco *,.tv.eco *::before,.tv.eco *::after{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+    .tv.eco .eq i{animation:none!important}
     .tv{--acc:#f22a2a;--pnl:#1d1f26;--pbg:color-mix(in srgb,var(--pnl) var(--palpha,80%),transparent);--rowbg:color-mix(in srgb,color-mix(in srgb,var(--pnl) 92%,#000) var(--ralpha,90%),transparent);--pw:min(420px,92vw);--tw:140px;--rowh:90px;--gap:4px;position:fixed;inset:0;z-index:2147483646;color:#e0ebf6;font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none;pointer-events:none}
     .tv > *{pointer-events:auto}
     .tv{zoom:var(--ui,1);width:calc(100vw / var(--ui,1));height:calc(100vh / var(--ui,1));inset:0 auto auto 0}
@@ -612,6 +626,11 @@
     .ypb.glide .pbf,.ypb.glide .pbh{transition:transform .28s cubic-bezier(.2,.8,.2,1)}
     .ypb.drag .pbf,.ypb.jump .pbf,.ypb.drag .pbh,.ypb.jump .pbh{transition:none}
     .pbc{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:rgba(0,0,0,.75)}
+    .vf{display:inline-block;width:.95em;height:.95em;margin-left:.3em;vertical-align:-.12em;opacity:.75} .vf svg{display:block;width:100%;height:100%;fill:currentColor}
+    .pbheat{position:absolute;left:0;right:0;bottom:calc(100% - 8px);height:30px;pointer-events:none;opacity:.32;transition:opacity .2s ease}
+    .pbheat svg{display:block;width:100%;height:100%} .pbheat path{fill:rgba(255,255,255,.55)}
+    .pbl:hover .pbheat,.ypb.drag .pbheat{opacity:.75}
+    .pbpill .pbheat{height:24px}
     .pbh{position:absolute;left:-6px;top:5px;width:12px;height:12px;border-radius:50%;background:#fff;box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 35%,transparent),0 1px 3px rgba(0,0,0,.5);transform:translateX(0);opacity:0;will-change:transform;pointer-events:none}
     .pbh{transition:opacity .15s}
     .pbl:hover .pbh,.ypb.drag .pbh{opacity:1}
@@ -629,18 +648,19 @@
     .pbq{height:40px;min-height:0;padding:0 12px;border:0;border-radius:10px;background:none;color:#fff;font:inherit;font-size:13px;font-weight:600;cursor:pointer} .pbq:hover{background:rgba(255,255,255,.12)} .pbq:empty{display:none}
     .pbvw{position:relative;display:flex}
     .pbvol{position:absolute;left:50%;bottom:100%;width:40px;height:124px;margin-left:-20px;padding-bottom:10px;box-sizing:border-box;cursor:pointer;touch-action:none;opacity:0;transform:translateY(8px) scale(.96);transform-origin:50% 100%;pointer-events:none;transition:opacity .16s ease,transform .2s cubic-bezier(.2,.8,.2,1)}
-    .pbvw:hover .pbvol,.pbvol.drag{opacity:1;transform:none;pointer-events:auto}
+    .pbvw:hover .pbvol,.pbvw.wheel .pbvol,.pbvol.drag{opacity:1;transform:none;pointer-events:auto}
     .pbvol b{position:absolute;inset:0 0 10px 0;border-radius:12px;background:var(--pnl);box-shadow:0 6px 24px rgba(0,0,0,.5)}
     .pbvol::after{content:"";position:absolute;left:18px;width:4px;top:12px;bottom:22px;border-radius:2px;background:rgba(255,255,255,.28)}
     .pbvol i{position:absolute;z-index:1;left:18px;width:4px;top:12px;bottom:22px;border-radius:2px;background:#fff;transform-origin:50% 100%;transform:scaleY(1)}
     .ownbar:not(.pbthin) .vgbtn{bottom:26px!important}
     .ownbar .bar{bottom:112px}
-    .desc .dts,.desc .dts:hover,.desc .dts:focus-visible{display:inline;min-height:0;padding:0;border:0;border-radius:0;background:none;outline:0;color:#8fbcff;font:inherit;cursor:pointer;transition:color .15s}
-    .desc .dts:hover,.desc .dts:focus-visible{color:#c4dcff}
+    .desc .dts,.desc .dts:hover,.desc .dts:focus-visible,.com .dts,.com .dts:hover,.com .dts:focus-visible{display:inline;min-height:0;padding:0;border:0;border-radius:0;background:none;outline:0;color:#8fbcff;font:inherit;cursor:pointer;transition:color .15s}
+    .desc .dts:hover,.desc .dts:focus-visible,.com .dts:hover,.com .dts:focus-visible{color:#c4dcff}
     .vgi{opacity:0;transition:opacity .22s ease} .vgi.in{opacity:1}
     /* dragging a tile to another place in the ∨ menu */
     .vgghost{position:absolute;z-index:20;margin:0;pointer-events:none;opacity:.96;border-radius:10px;background:#111 center/cover no-repeat;box-shadow:0 14px 34px rgba(0,0,0,.6);will-change:transform}
     .vgt.vslot{opacity:.22}
+    .dragging .vgl > .vgt{transition:transform .2s cubic-bezier(.2,.8,.2,1)}
     .vgt.vdrop-b{box-shadow:-6px 0 0 -2px var(--acc)} .vgt.vdrop-a{box-shadow:6px 0 0 -2px var(--acc)}
     /* chapters: a strip of pictures that rises above the line */
     .chz{position:absolute;left:0;right:0;bottom:96px;height:26px;pointer-events:auto;display:none}
@@ -727,11 +747,11 @@
     .now:hover{opacity:.9} .now:active{transform:scale(.99)}
     .now,.now:focus,.now:focus-visible,.explore,.explore:focus,.explore input,.explore input:focus,.explore input:focus-visible,.explore textarea:focus-visible{outline:none!important}
     .explore .sfield input:focus{border-color:color-mix(in srgb,var(--acc) 55%,var(--pnl))}
-    .now .t{font-size:var(--tfs,17px);font-weight:700;color:#fff;overflow-wrap:anywhere;text-wrap:pretty;text-shadow:0 1px 3px rgba(0,0,0,.55)}
+    .now .t{font-size:var(--tfs,17px);font-weight:700;line-height:1.22;letter-spacing:-.008em;color:#fff;overflow-wrap:anywhere;text-wrap:pretty;text-shadow:0 1px 3px rgba(0,0,0,.55)}
     .now .age{font-weight:400;color:rgba(255,255,255,.72)}
-    .now .c{display:flex;align-items:center;gap:8px;margin-top:2px;font-size:var(--tfs2,13px);color:rgba(255,255,255,.8);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 2px rgba(0,0,0,.5)}
+    .now .c{display:flex;align-items:center;gap:8px;margin-top:3px;font-variant-numeric:tabular-nums;font-size:var(--tfs2,13px);color:rgba(255,255,255,.8);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 2px rgba(0,0,0,.5)}
     .now .chn{flex:none;padding:1px 7px;border-radius:5px;background:var(--acc);color:#fff;font-size:11px;font-weight:800;letter-spacing:.02em;text-shadow:none}
-    .motion .now .t{animation:fadein .35s ease}
+    /* (the title's coming in is done in showNow: title first, the line under it a beat later) */
     @keyframes fadein{from{opacity:0;transform:translateY(-3px)}}
     .stay{flex:none;display:flex;align-items:center;gap:7px;max-width:32%;height:32px;padding:0 4px 0 11px;border-radius:999px;background:color-mix(in srgb,var(--acc) 82%,#000);font-size:12.5px;font-weight:700;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.3)}
     .stay[hidden]{display:none}
@@ -770,28 +790,28 @@
     .top > *,.top::before,.top::after{transition:opacity .3s ease,backdrop-filter .3s ease}
     .fade{--bk:0}
     /* the ∨ grid: the open list's videos as a big grid over the video (V, scroll down on the video, or the ∨) */
-    .vgrid{position:absolute;inset:0;z-index:6;pointer-events:auto;overflow-y:auto;will-change:transform;overscroll-behavior:contain;padding:0 max(28px,4vw) 48px;background:none;scrollbar-width:thin}
+    .vgrid{position:absolute;inset:0;z-index:6;pointer-events:auto;overflow-y:auto;scroll-padding:calc(var(--vgttop,64px) + var(--vgth,46px) + 56px) 0 64px;will-change:transform;overscroll-behavior:contain;padding:0 max(28px,4vw) 48px;background:none;scrollbar-width:thin}
     /* its bar: always at the very top (also on a short list, so switching tabs never moves it), with a soft blurred fade */
-    .vgbar{position:sticky;top:0;z-index:3;margin:0 calc(-1 * max(28px,4vw)) 4px;padding:28px max(28px,4vw) 44px;background:linear-gradient(180deg,rgba(0,0,0,.85),rgba(0,0,0,.55) 45%,rgba(0,0,0,0))} /* (the same soft fade as at the bottom, no blur) */
-    .vgact{position:absolute;right:max(28px,4vw);top:24px;display:flex;gap:8px}
+    .vgbar{position:sticky;top:0;z-index:3;margin:0 calc(-1 * max(28px,4vw)) 4px;padding:var(--vgttop,64px) max(28px,4vw) 44px;background:linear-gradient(180deg,rgba(0,0,0,.85),rgba(0,0,0,.55) 45%,rgba(0,0,0,0))} /* (the same soft fade as at the bottom, no blur) */
+    .vgact{position:absolute;right:max(28px,4vw);top:calc(var(--vgttop,64px) + (var(--vgth,46px) - 40px) / 2);display:flex;gap:8px}
     .vgref.spin svg{animation:lspin2 .8s linear infinite}
     @keyframes lspin2{to{transform:rotate(360deg)}}
     .vgref[hidden]{display:none}
     /* its background stays full screen and only fades (the grid slides over it) */
     .vgbg{position:absolute;inset:0;z-index:6;pointer-events:none;opacity:0;will-change:opacity;background:linear-gradient(180deg,rgba(0,0,0,.72),rgba(0,0,0,.9) 30%,rgba(0,0,0,.94));backdrop-filter:blur(calc(14px * var(--bk,1)))}
     .vgbg[hidden]{display:none}
-    .vgrid.gmoving{pointer-events:none} .vgrid.gmoving .vgt .vgp{transition:none}
+    .vgrid.gmoving{pointer-events:none} .vgrid.gmoving .vgt .vgp,.vgrid.vscroll .vgt .vgp{transition:none} .vgrid.gmoving .vgt .vgp{transform:none!important;box-shadow:none!important;will-change:auto!important}
     .vgfoot{position:absolute;left:0;right:0;bottom:0;height:min(110px,14vh);z-index:6;pointer-events:none;opacity:0;background:linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.55) 55%,rgba(0,0,0,.85))}
     .tv:not(.vgon) .vgfoot,.tv:not(.vgon) .vgup{display:none}
     .totop.vgup{bottom:22px;z-index:7;width:60px;height:28px;margin-left:-30px;background:rgba(30,32,40,.85);backdrop-filter:blur(8px)}
     .totop.vgup svg{width:19px;height:19px}
     .vgbg.gmove{backdrop-filter:none;background:linear-gradient(180deg,rgba(0,0,0,.8),rgba(0,0,0,.94) 30%,rgba(0,0,0,.97))}
     /* its tabs: the list's own tabs, as chips */
-    .vgtabs{display:flex;justify-content:safe center;align-items:center;gap:8px;overflow-x:auto;scrollbar-width:none;padding:2px 110px} /* (room for refresh and ∧ on the right) */
-    .vgtabs .tab.add{min-width:34px;width:34px;padding:0;justify-content:center;margin-left:2px}
+    .vgtabs{display:flex;justify-content:safe center;align-items:center;gap:10px;overflow-x:auto;scrollbar-width:none;padding:2px 64px} /* (room for refresh on the right) */
+    .vgtabs .tab.add{min-width:var(--vgth,46px);width:var(--vgth,46px);padding:0;justify-content:center;margin-left:2px}
     .vgtabs::-webkit-scrollbar{display:none}
     .vgtabs[hidden]{display:none}
-    .vgtabs .tab{min-height:34px;max-width:240px;padding:0 14px;border-radius:999px;background:rgba(255,255,255,.1);color:#e8ebf2;font-size:13.5px;font-weight:600}
+    .vgtabs .tab{min-height:var(--vgth,46px);max-width:calc(var(--vgth,46px) * 6);padding:0 var(--vgtpad,20px);border-radius:var(--vgtr,23px);background:rgba(255,255,255,.1);color:#e8ebf2;font-size:var(--vgtfs,16px);font-weight:600}
     .vgtabs .tab:not([aria-selected="true"]),.vgrid .vgx{backdrop-filter:blur(12px) saturate(1.2);-webkit-backdrop-filter:blur(12px) saturate(1.2)} /* (frosted: the videos scrolling under them blur) */
     .vgrid.gmoving .vgtabs .tab,.vgrid.gmoving .vgx{backdrop-filter:none;-webkit-backdrop-filter:none} /* (none while it slides: smoother) */
     .vgtabs .tab:hover{background:rgba(255,255,255,.2);color:#fff}
@@ -848,17 +868,22 @@
     .vgt .vgok{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:6px 14px;border-radius:999px;background:rgba(0,0,0,.8);color:#fff;font-size:13px;font-weight:800;white-space:nowrap;pointer-events:none;animation:vgok 1.1s ease forwards}
     @keyframes vgok{0%{opacity:0;transform:translate(-50%,-40%)}15%,70%{opacity:1;transform:translate(-50%,-50%)}100%{opacity:0}}
     .vgt img{width:100%;height:100%;object-fit:cover;display:block}
-    .vgt:hover .vgp,.vgt:focus-visible .vgp{transform:scale(1.03);box-shadow:0 0 0 3px #fff,0 14px 34px rgba(0,0,0,.6)}
+    .vgt:hover .vgp,.vgt:focus-visible .vgp{transform:scale(var(--vggrow,1.03));box-shadow:0 0 0 3px #fff,0 14px 34px rgba(0,0,0,.6);will-change:transform} /* (a layer of its own only while it's the one under the mouse: one per tile made the whole grid heavy to slide in) */
     .dragging .vgt .vgp{transform:none!important;box-shadow:none!important}
     .vgrid.vscroll .vgt:hover .vgp{transform:none;box-shadow:none} /* scrolling: tiles passing under the pointer don't light up one by one */
     .vgrid.vscroll .vgt.vnow:hover .vgp{box-shadow:0 0 0 3px var(--acc)}
     .vgt{outline:none}
     .vgt.vnow .vgp{box-shadow:0 0 0 3px var(--acc)}
-    .vgt .vgd{position:absolute;right:8px;bottom:8px;padding:1px 6px;border-radius:5px;background:rgba(0,0,0,.82);color:#fff;font-size:12px;font-weight:700}
+    .vgt .vgd{position:absolute;right:8px;bottom:8px;padding:1px 6px;border-radius:5px;background:rgba(0,0,0,.82);color:#fff;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
+    .vgt .vgm,.item .txt,.chc,.dts,.upn{font-variant-numeric:tabular-nums}
     .vgt .vgn{position:absolute;left:8px;top:8px;padding:2px 8px;border-radius:999px;background:var(--acc);color:#fff;font-size:11px;font-weight:800;letter-spacing:.04em}
     .vgt .vgpg{position:absolute;left:0;bottom:0;height:4px;background:#f03}
+    .vgt.vnow .vgs::after{content:"";position:absolute;left:0;right:0;bottom:0;height:4px;background:rgba(255,255,255,.22);z-index:1}
+    .vgt.vnow .vgpg{z-index:2;background:var(--acc);transition:width 1s linear;box-shadow:0 0 8px color-mix(in srgb,var(--acc) 70%,transparent)}
+    .vgt.vnow .vgpg::after{content:"";position:absolute;right:-4px;top:50%;width:9px;height:9px;border-radius:50%;background:#fff;transform:translateY(-50%);box-shadow:0 0 6px var(--acc)}
+    .tv:not(.motion) .vgt.vnow .vgpg,.tv.eco .vgt.vnow .vgpg{transition:none}
     .vgt.vdone .vgp{opacity:var(--wop,.5)}
-    .vgt .vgtt{margin-top:10px;font-weight:700;font-size:calc(17px - var(--vgc,3) * .6px);line-height:1.3;color:#fff;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+    .vgt .vgtt{margin-top:10px;font-weight:700;font-size:calc(17px - var(--vgc,3) * .6px);line-height:1.26;letter-spacing:-.006em;text-wrap:pretty;color:#fff;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
     .vgt .vgm{margin-top:3px;color:#aab3c4;font-size:calc(14px - var(--vgc,3) * .4px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .vgrid .vgend{grid-column:1/-1;text-align:center;color:#8d97ab;font-size:13px;padding:22px 0}
     /* the ∨ at the bottom of the video: opens the grid (it fades with the rest of YTV's UI) */
@@ -1157,7 +1182,7 @@
     .thumb .hb.bad{animation:shake .35s}
     @keyframes shake{25%{transform:translateX(-3px)}75%{transform:translateX(3px)}}
     .item .txt{flex:1;min-width:0}
-    .item .it{font-size:var(--fs,13px);font-weight:600;color:#fff;display:-webkit-box;-webkit-line-clamp:var(--lines,2);-webkit-box-orient:vertical;overflow:hidden}
+    .item .it{font-size:var(--fs,13px);font-weight:600;line-height:1.28;letter-spacing:-.005em;text-wrap:pretty;color:#fff;display:-webkit-box;-webkit-line-clamp:var(--lines,2);-webkit-box-orient:vertical;overflow:hidden}
     .item .ic{font-size:var(--fs2,12px);color:#aab3c4;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     /* compact rows: small pictures, one-line titles, a thin gap, an accent bar on what's playing */
     .dense{--gap:1px}
@@ -1386,17 +1411,20 @@
     .twchatov.right{left:auto;right:22px}
     .twchatov .lines{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;gap:3px;overflow:hidden;-webkit-mask:linear-gradient(180deg,transparent 0,#000 40px);mask:linear-gradient(180deg,transparent 0,#000 40px)}
     .twchatov.right .lines{align-items:flex-end}
-    .twchatov .cm,.twchatp .cm{align-self:flex-start;max-width:100%;padding:3px 9px 4px;border-radius:9px;background:rgba(10,11,14,var(--cbg,.55));color:#eef1f6;overflow-wrap:anywhere;text-shadow:0 1px 2px rgba(0,0,0,.6);animation:cmin .22s cubic-bezier(.22,1,.36,1) both}
+    .twchatov .cm,.twchatp .cm{align-self:flex-start;max-width:100%;padding:3px 9px 4px;border-radius:9px;background:rgba(10,11,14,var(--cbg,.55));color:#eef1f6;overflow-wrap:anywhere;text-shadow:0 1px 2px rgba(0,0,0,.6);animation:cmin .18s cubic-bezier(.2,.8,.2,1) both}
     .twchatov.right .cm{align-self:flex-end}
-    .twchatov .cm[style*="--life"]{animation:cmin .22s cubic-bezier(.22,1,.36,1) both,cmout .6s ease var(--life) forwards}
+    .twchatov .cm[style*="--life"]{animation:cmin .18s cubic-bezier(.2,.8,.2,1) both,cmout .6s ease var(--life) forwards}
     .twchatov .cm b,.twchatp .cm b{font-weight:700;margin-right:6px}
     .twchatov .cm.me .ct,.twchatp .cm.me .ct{font-style:italic;opacity:.85}
     .twchatov .emo,.twchatp .emo{height:1.75em;width:auto;vertical-align:-.5em;margin:0 1px}
+    .twchatov .emo:not(.ok),.twchatp .emo:not(.ok){min-width:1.75em} /* (its room before it has loaded) */
     .twchatov .emoalt,.twchatp .emoalt{font-weight:600}
     /* its handle (while YTV's UI is up): drag to move, the corner to resize */
     .twchatov .chdl{display:flex;align-items:center;gap:2px;height:26px;margin-bottom:4px;padding:0 4px 0 10px;border-radius:9px;background:rgba(10,11,14,.6);color:#cfd6e4;font-size:12px;font-weight:700;cursor:grab;pointer-events:auto;opacity:0;transition:opacity .2s}
     .twchatov:hover .chdl,.twchatov.dragging .chdl{opacity:1} /* the handle only while you point at the chat */
     .twchatov .chdt{flex:1}
+    .tv.nocur,.tv.nocur *{cursor:none!important}
+    .tv.nocur.curb,.tv.nocur.curb *{cursor:url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7") 0 0,none!important}
     .twchatov .chb{width:22px;height:22px;min-height:0;padding:0;border:0;border-radius:6px;background:none;color:#cfd6e4;display:flex;align-items:center;justify-content:center}
     .twchatov .chb:hover{background:rgba(255,255,255,.14);color:#fff}
     .twchatov .chb svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
@@ -1406,14 +1434,24 @@
     .twchatov.dragging{transition:none}
     .twchatov.dragging .chdl{cursor:grabbing}
     .twchatov.placed{max-height:none}
-    @keyframes cmin{from{opacity:0;transform:translateY(6px)}}
+    @keyframes cmin{from{opacity:0;transform:translateY(8px)}}
+    .twchatov .cm.still,.twchatp .cm.still{animation:none}
+    .twchatov .cm.still[style*="--life"]{animation:cmout .6s ease var(--life) forwards}
+    .tv:not(.motion) .twchatov .cm,.tv:not(.motion) .twchatp .cm{animation:none}
+    .tv:not(.motion) .twchatov .cm[style*="--life"]{animation:cmout .01s linear var(--life) forwards}
     @keyframes cmout{to{opacity:0}}
     .twchatov .emoalt{font-weight:600}
     /* the stream's chat in the list panel: the same bars as over the video */
     .twchatp{display:flex;flex-direction:column;gap:3px;padding:6px 6px 10px;font-size:var(--cfs,14px);line-height:1.42}
     .twchatp .cstat{align-self:center;margin:8px 0;padding:4px 10px;border-radius:999px;background:color-mix(in srgb,var(--pnl) 70%,#000);color:#aab3c4;font-size:12px;font-style:italic}
     .twchatp .cstat[hidden]{display:none}
+    .twxd{position:absolute;left:24px;bottom:120px;z-index:9;max-width:560px;padding:10px 34px 10px 12px;border-radius:10px;background:rgba(10,12,16,.88);color:#cfd6e2;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;pointer-events:auto}
+    .twxd b{display:block;margin-bottom:4px;color:#fff} .twxd div{overflow-wrap:anywhere}
+    .twxd .twxdc{position:absolute;right:34px;top:6px;height:22px;min-height:0;padding:0 9px;border:0;border-radius:11px;background:rgba(255,255,255,.1);color:#fff;font:600 11px/22px system-ui,sans-serif}
+    .twxd b{margin-right:70px}
+    .twxd .twxdx{position:absolute;right:6px;top:6px;width:22px;height:22px;min-height:0;padding:0;border:0;border-radius:50%;background:rgba(255,255,255,.1);color:#fff;font-size:14px;line-height:1}
     .twframe{pointer-events:auto} /* the mouse goes to Twitch's player: its own volume, quality and hover pop-ups */
+    .twprobe{position:absolute;left:0;top:0;width:640px;height:360px;border:0;opacity:0;pointer-events:none;z-index:-1} /* looking for extensions, out of sight: on the screen but see-through and under everything, because Twitch only brings extensions in for a player you could see */
     .twwarm{position:absolute;left:-10000px;top:0;width:640px;height:360px;border:0;opacity:0;pointer-events:none} /* loading ahead, out of sight */
     /* Twitch: past broadcasts under the stream's details */
     .twvh{margin:18px 0 8px;font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#8d97ab}
@@ -1539,15 +1577,18 @@
   // a row's line as nodes: the title as plain text, the other bits smaller, each with its little icon
   const liveTw = (v) => !!(v && v.tw && !v.off && !v.vod && v.since);
   const BIT_ICON = { creator: "user", age: "cal", len: "clock" }, TW_ICON = { creator: "user", age: "game", len: "eye", up: "clock" }; // on Twitch: time live, the game and how many are watching
-  const bitNode = (f, t, cls, tw) => { const sp = el("span", f === "creator" && !tw ? ((cls ? cls + " " : "") + "cbit") : cls), k = tw === "off" ? "" : (tw ? TW_ICON : BIT_ICON)[f]; if (k) { const ic = el("span", "ico"); ic.append(icon(k)); sp.append(ic); } sp.append(document.createTextNode(t)); return sp; };
+  // a verified channel: YouTube's little check after the name
+  const svgPath = (viewBox, d) => { const NS = "http://www.w3.org/2000/svg", sv = document.createElementNS(NS, "svg"), p = document.createElementNS(NS, "path"); sv.setAttribute("viewBox", viewBox); sv.setAttribute("preserveAspectRatio", "none"); sv.setAttribute("aria-hidden", "true"); p.setAttribute("d", d); sv.append(p); return sv; };
+  const vfMark = () => { const m = el("span", "vf"); m.title = "Verified"; const sv = svgPath("0 0 24 24", "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm-1.6 14.2-4.1-4.1 1.4-1.4 2.7 2.7 6-6 1.4 1.4-7.4 7.4Z"); sv.removeAttribute("preserveAspectRatio"); m.append(sv); return m; };
+  const bitNode = (f, t, cls, tw, vf) => { const sp = el("span", f === "creator" && !tw ? ((cls ? cls + " " : "") + "cbit") : cls), k = tw === "off" ? "" : (tw ? TW_ICON : BIT_ICON)[f]; if (k) { const ic = el("span", "ico"); ic.append(icon(k)); sp.append(ic); } sp.append(document.createTextNode(t)); if (vf && f === "creator" && !tw) sp.append(vfMark()); return sp; };
   const fillLine = (node, v, n) => {
     const parts = (cfg ? cfg.tv.rowFields : SW.ROW_FIELDS_DEFAULT).filter(([, l]) => l === n).map(([f]) => [f === "len" && liveTw(v) ? "up" : f, FIELDS[f] && FIELDS[f](v)]).filter(([, t]) => t);
-    const sig = parts.map((p) => p.join("\u0001")).join("\u0002");
+    const sig = parts.map((p) => p.join("\u0001")).join("\u0002") + (v.vf ? "\u0003vf" : "");
     node.hidden = !parts.length;
     if (node._sig === sig) return;
     node._sig = sig;
     const kids = [];
-    parts.forEach(([f, t], k) => { if (k) kids.push(document.createTextNode(" · ")); kids.push(f === "title" ? document.createTextNode(t) : bitNode(f, t, n === 1 ? "bit" : null, v.off ? "off" : v.tw)); });
+    parts.forEach(([f, t], k) => { if (k) kids.push(document.createTextNode(" · ")); kids.push(f === "title" ? document.createTextNode(t) : bitNode(f, t, n === 1 ? "bit" : null, v.off ? "off" : v.tw, v.vf)); });
     node.replaceChildren(...kids);
   };
   // ready-made channels have icons for the tab bar
@@ -1858,6 +1899,11 @@
       "--rrad": px(L.rowRadius), "--gap": px(L.rowGap), "--ralpha": pc(L.rowAlpha),
       "--tabh": px(L.tabHeight), "--tabpad": px(L.tabPad), "--tabw": px(L.tabWidth), "--tabs": String(L.tabScale / 100) })) ui.root.style.setProperty(k, v);
     ui.root.classList.toggle("edgefade", L.edgeFade);
+    ui.root.classList.toggle("eco", ecoOn());
+    { const th = cfg.tv.gridTabPx; // the ∨ menu's tabs (Settings → ∨ menu → Tabs) and how much a video grows under the mouse
+      ui.root.style.setProperty("--vgth", th + "px"); ui.root.style.setProperty("--vgtfs", Math.round(th * 0.35 * 10) / 10 + "px");
+      ui.root.style.setProperty("--vgtpad", Math.round(th * 0.43) + "px"); ui.root.style.setProperty("--vgttop", cfg.tv.gridTabTop + "px");
+      ui.root.style.setProperty("--vgtr", Math.round(th / 2 * cfg.tv.gridTabRound / 100) + "px"); ui.root.style.setProperty("--vggrow", String(1 + cfg.tv.gridGrow / 100)); }
     ui.root.style.setProperty("--addc", cfg.tv.swipeAddColor); ui.root.style.setProperty("--nxc", cfg.tv.swipeNextColor); ui.root.style.setProperty("--wop", String(cfg.tv.watchedOpacity / 100)); ui.root.style.setProperty("--wdk", String(cfg.tv.watchedDark / 100)); ui.root.style.setProperty("--rmc", cfg.tv.swipeRmColor); ui.root.style.setProperty("--aico", cfg.tv.swipeIconPx + "px");
     ui.root.classList.toggle("dense", cfg.tv.density === "compact");
     ui.root.classList.toggle("motion", motionOn());
@@ -1892,6 +1938,16 @@
   // system that didn't move anything). YTV only counts what you really do: a mouse that moved, a key, a click, a scroll.
   let controlsObs = null;
   const IDLE_MS = 2800;
+  // Switching between two invisible pointers makes Chrome set the pointer again. macOS shows it after a desktop switch
+  // (three-finger swipe) or Mission Control without telling the page, so while YTV's UI is hidden this happens every
+  // 1.2 s (a class on the page: costs next to nothing), and right away when the window comes back.
+  const curFlip = () => {
+    if (!ui || !document.documentElement.classList.contains("ytv-nocur") || document.hidden) return;
+    const on = !document.documentElement.classList.contains("ytv-curb");
+    document.documentElement.classList.toggle("ytv-curb", on); ui.root.classList.toggle("curb", on);
+    if (ui.root.classList.contains("on-twitch")) twCmd("curnudge");
+  };
+  let curT = 0;
   let actAt = performance.now(), actPt = null, stillT = 0;
   const realMove = (e) => {
     if (!e.isTrusted) return;
@@ -1927,15 +1983,18 @@
       const mp = document.getElementById("movie_player");
       const onTw = ui.root.classList.contains("on-twitch");
       placeVg(mp);
-      let ytHidden = onTw ? Date.now() - (state.twIdleAt || 0) > 3000 : mp ? mp.classList.contains("ytp-autohide") : false;
+      const hideMs = cfg ? cfg.tv.hideMs : IDLE_MS;
+      let ytHidden = onTw ? Date.now() - (state.twIdleAt || 0) > hideMs : mp ? mp.classList.contains("ytp-autohide") : false;
       // YouTube shows its controls though nothing happened (full screen or not): treat them as hidden (and keep them hidden)
       let still = false;
-      if (!ytHidden && !onTw && mp && !mp.classList.contains("paused-mode") && !mp.classList.contains("ad-showing")) {
-        const left = IDLE_MS - (performance.now() - actAt);
-        if (left <= 0) { ytHidden = true; still = true; }
-        else { clearTimeout(stillT); stillT = setTimeout(sync, left + 60); }
+      // While it plays, YTV keeps its own time (Settings → Controls → Hide after), counted from the last real mouse move,
+      // click, scroll or key: sooner than YouTube, or later (YouTube's own bar stays hidden under YTV's either way)
+      if (!onTw && mp && !mp.classList.contains("paused-mode") && !mp.classList.contains("ad-showing")) {
+        const left = hideMs - (performance.now() - actAt);
+        if (left <= 0) { if (!ytHidden) still = true; ytHidden = true; }
+        else { ytHidden = false; clearTimeout(stillT); stillT = setTimeout(sync, left + 60); }
       }
-      if (onTw) { clearTimeout(state.twIdleT); state.twIdleT = setTimeout(sync, 3100); }
+      if (onTw) { clearTimeout(state.twIdleT); state.twIdleT = setTimeout(sync, Math.max(50, hideMs - (Date.now() - (state.twIdleAt || 0))) + 60); }
       // Never hide while you're pointing at or using YTV's own controls.
       const inUse = !!ui.root.querySelector(".top:hover, .bar:hover, .top:has(:focus-visible), .bar:has(:focus-visible)");
       // the list hides along with them (Settings → Swiping & lists), unless you're pointing at it or using it
@@ -1949,12 +2008,23 @@
       const fadeNow = ytHidden && !busy;
       if (fadeNow && !ui.root.classList.contains("fade")) setTimeout(pageHidden, 400); // (once it has faded out)
       ui.root.classList.toggle("fade", fadeNow);
+      if (onTw && state.twIdleSaid !== fadeNow) { state.twIdleSaid = fadeNow; twCmd("idle", { on: fadeNow }); } // Twitch's own controls and pointer go with YTV's
       stillOn = still; document.documentElement.classList.toggle("ytv-still", still && !busy);
+      // the pointer goes with YTV's UI (also over YTV's own parts, where YouTube can't hide it)
+      document.documentElement.classList.toggle("ytv-nocur", fadeNow); ui.root.classList.toggle("nocur", fadeNow);
+
     };
     // Mouse movement over YTV's controls is passed on to YouTube's player, so YouTube's own controls
     // don't think you've gone idle and both stay in step.
     let lastFwd = 0;
-    ui.root.addEventListener("mousemove", () => { if (ui.root.classList.contains("on-twitch")) { const was = Date.now() - (state.twIdleAt || 0); state.twIdleAt = Date.now(); if (was > 100) sync(); } }, true);
+    // (only a real move counts: the chat over the stream changes the page under a still pointer all the time, and Chrome
+    // sends a "move" for each change, which kept YTV's UI up forever on a stream)
+    let twPt = null;
+    ui.root.addEventListener("mousemove", (e) => {
+      if (!ui.root.classList.contains("on-twitch") || !e.isTrusted) return;
+      if (twPt && Math.abs(e.screenX - twPt[0]) < 3 && Math.abs(e.screenY - twPt[1]) < 3) return; twPt = [e.screenX, e.screenY];
+      const was = Date.now() - (state.twIdleAt || 0); state.twIdleAt = Date.now(); if (was > 100) sync();
+    }, true);
     ui.root.addEventListener("mousemove", (e) => {
       if (e.target === ui.root || Date.now() - lastFwd < 120) return;
       lastFwd = Date.now();
@@ -1962,10 +2032,12 @@
       if (mp) mp.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: e.clientX, clientY: e.clientY }));
       sync();
     });
-    ui.root.addEventListener("mouseover", () => sync());
-    ui.root.addEventListener("mouseout", () => setTimeout(sync, 0));
-    ui.root.addEventListener("focusin", () => sync());
-    ui.root.addEventListener("focusout", () => setTimeout(sync, 0));
+    // (crossing from one element to the next fires these many times a second: one check per frame is plenty)
+    let syncRaf = 0; const syncSoon = () => { if (!syncRaf) syncRaf = requestAnimationFrame(() => { syncRaf = 0; sync(); }); };
+    ui.root.addEventListener("mouseover", syncSoon);
+    ui.root.addEventListener("mouseout", syncSoon);
+    ui.root.addEventListener("focusin", syncSoon);
+    ui.root.addEventListener("focusout", syncSoon);
     const mine = ui && ui.root;
     const attach = () => {
       if (!ui || ui.root !== mine) return; // TV was closed (or opened again): this one stops waiting
@@ -2037,6 +2109,13 @@
   // once and then updated in place (rows are reused by video id), so swiping, removing and re-ordering never
   // rebuild the list under your fingers.
   // Animations follow YTV's own switch; your computer's "Reduce motion" only counts if you ask for that in settings.
+  // Battery saver (Settings → Look & feel): on battery (or always), YTV draws less. No blur behind its panels (blurring
+  // the moving video behind them costs the graphics chip every frame), no little playing animation, the play bar's line
+  // moves in steps instead of every frame, no stream loaded ahead out of sight, no gliding chat, Twitch's live list
+  // asked half as often.
+  let onBattery = false;
+  try { if (navigator.getBattery) navigator.getBattery().then((b) => { const f = () => { onBattery = !b.charging; if (ui) ui.root.classList.toggle("eco", ecoOn()); }; f(); b.addEventListener("chargingchange", f); }).catch(() => {}); } catch {}
+  const ecoOn = () => !!cfg && (cfg.tv.battery === "on" || (cfg.tv.battery === "auto" && onBattery));
   const motionOn = () => !!(cfg && cfg.tv.motion) && !(cfg.tv.motionSystem && matchMedia("(prefers-reduced-motion: reduce)").matches);
   const wlAdded = new Set(); // added to Watch Later from the hover button this session
   // The clock on a picture: saves to your Watch Later, and when it's already there, takes it off again.
@@ -2248,10 +2327,25 @@
   // Shift + swipe (the plus side): this video plays next in the list that's playing now, from any tab.
   // Always possible for a YouTube video (from any tab, also one that's further down this list: it moves up, never twice),
   // except for the one that's playing itself, or while a Twitch stream is on (its list only holds streams).
-  const canPlayNext = (v) => { const cur = current(); return !!(v && !v.tw && cur && !cur.tw && cur.id !== v.id); };
+  // While a stream is on, a YouTube video you put up next waits in Home (your main list): "parked". The next time a YouTube
+  // channel plays, they're up next there, in the order you added them. What you lined up anywhere comes along when you
+  // switch channels (to Twitch and back too).
+  const parkChan = () => chanById(HOME_ID) || chans().find((c) => !c.feed && !c.twitch) || null;
+  const parked = () => (state.park || (state.park = []));
+  const park = (list) => { const P = parked(), have = new Set(P.map((x) => x.id)); for (const x of list || []) if (x && !x.tw && ID_RE.test(x.id) && !have.has(x.id)) { have.add(x.id); P.push({ ...x, nx: 1 }); } if (P.length > 80) P.splice(0, P.length - 80); };
+  const unpark = (id) => { const P = parked(), i = P.findIndex((x) => x.id === id); if (i < 0) return false; P.splice(i, 1); saveSession(); schedulePanel(); return true; };
+  const canPlayNext = (v) => { const cur = current(); return !!(v && !v.tw && cur && cur.id !== v.id); };
   const isNextUp = (v) => { const nx = state.queue[state.pos + 1]; return !!(nx && v && nx.id === v.id); };
   const playNext = (v) => {
     if (!canPlayNext(v)) return false;
+    if (current().tw) { // a stream is on: it goes up next in Home, exactly as a swipe there does (newest first; swiped
+      // again, it moves back to the front). Home's tab shows it right away.
+      removed.delete(v.id); played.delete(v.id);
+      const P = parked(), i = P.findIndex((x) => x.id === v.id), it = i >= 0 ? P.splice(i, 1)[0] : { ...v, nx: 1 };
+      P.unshift(it); if (P.length > 80) P.length = 80;
+      saveSession(); schedulePanel();
+      return true;
+    }
     if (isNextUp(v)) return true; // already up next: nothing to do
     const i = state.queue.findIndex((x) => x.id === v.id);
     removed.delete(v.id); played.delete(v.id);
@@ -2410,15 +2504,29 @@
       canAdd: () => !inFeed(v.id),
       rm: () => { const L = cvState.list; if (L) L.items = L.items.filter((x) => x.id !== v.id); },
       add: () => addToFeed(v),
-      open: () => { if (current() && current().id === v.id) return; if (playNext(v)) goTo(state.pos + 1); else playFromMain(v); },
+      open: () => { if (current() && current().id === v.id) return; if (!current().tw && playNext(v)) goTo(state.pos + 1); else playFromMain(v); },
     };
     return { // browse
       canRm: () => true,
       canAdd: () => !inFeed(v.id),
-      rm: () => browseOps(c.id).remove(v.id),
+      rm: () => { if (unpark(v.id)) return; browseOps(c.id).remove(v.id); },
       add: () => addToFeed(v, { c: c.id, i: ((browse.get(c.id) || { items: [] }).items).findIndex((x) => x.id === v.id) }),
       open: () => stayInChannel(c, v),
-      drop: (fromId, after) => browseOps(c.id).move(fromId, v.id, after),
+      drop: (fromId, after) => {
+        const e = browse.get(c.id), mm = state.mem[c.id], w0 = mm && mm.queue[mm.pos];
+        if (e && w0 && fromId === w0.id) e.wasMoved = w0.id; // (the one you were on: from now where you put it)
+        const P = state.park && parkChan() && parkChan().id === c.id ? state.park : null, pi = (id) => (P ? P.findIndex((x) => x.id === id) : -1);
+        const f = pi(fromId), t = pi(v.id);
+        if (P && (f >= 0 || t >= 0)) { // the queued ones are the top of the list: moving into them queues it, out of them un-queues it
+          let it = f >= 0 ? P.splice(f, 1)[0] : null;
+          if (!it) { const arr = e ? e.items : []; const k = arr.findIndex((x) => x.id === fromId); if (k < 0) return; it = { ...arr[k], nx: 1 }; arr.splice(k, 1); }
+          const t2 = pi(v.id);
+          if (t2 >= 0) P.splice(t2 + (after ? 1 : 0), 0, it);
+          else { const arr = e ? e.items : null; if (!arr) return; const x = { ...it }; delete x.nx; const k = arr.findIndex((y) => y.id === v.id); arr.splice(k < 0 ? 0 : k + (after ? 1 : 0), 0, x); }
+          saveSession(); schedulePanel(); return;
+        }
+        browseOps(c.id).move(fromId, v.id, after);
+      },
     };
   };
 
@@ -2745,9 +2853,9 @@
     if (!kind) return null;
     const x = kind === "xbrowse" ? xtabOf(tab) : null;
     const c = x || (tab === "explore" ? currentCol() : tab === HIST_TAB ? null : chanById(tab.slice(4)));
-    let items = [];
+    let items = [], wasId = "", wasV = null; // (wasV: the video you were watching on this channel when you left it)
     if (kind === "live") orderQueue();
-    if (kind === "live") items = sortOff() ? state.queue.slice() : state.queue.filter((v, i) => i <= state.pos || v.f || v.bk || !played.has(v.id)); // up next never shows what you've already watched (sorting off: it's all there)
+    if (kind === "live") items = sortOff() ? state.queue.slice() : state.queue.filter((v, i) => i <= state.pos || v.f || v.bk || v.keep || !played.has(v.id)); // up next never shows what you've already watched (sorting off: it's all there)
     else if (kind === "base") items = state.base || [];
     else if (kind === "idle") items = feedStore;
     else if (kind === "xbrowse") items = x.items;
@@ -2755,10 +2863,13 @@
     else {
       let e = browse.get(c.id);
       const m = state.mem[c.id];
-      if (!e && m && m.queue.length) { e = { items: m.queue.slice(m.pos), at: Date.now(), busy: null }; browse.set(c.id, e); } // the list you left, as you left it
+      if (!e && m && m.queue.length && !m.stale) { e = { items: m.queue.slice(m.pos), at: Date.now(), busy: null }; browse.set(c.id, e); } // the list you left, as you left it
       if (!e) loadBrowse(c, "open").then(() => (state.panel === tab || (ui && ui.vgrid && !ui.vgrid.hidden && grid.tab === tab)) && schedulePanel()); // (the list panel, or the ∨ menu, showing it)
       e = browse.get(c.id);
       items = e ? e.items : [];
+      // (read from what the channel remembers, so it holds however this tab's list was loaded)
+      if (m && m.stale) { const mine = m.queue.slice(m.pos + 1).filter((x) => x && (x.nx || x.bk) && !x.tw); if (mine.length) { const ids = new Set(mine.map((x) => x.id)); items = [...mine, ...items.filter((x) => !ids.has(x.id))]; } } // (a fresh list after a while away: what you lined up there stays on top)
+      const w0 = m && m.queue[m.pos]; if (w0 && !w0.tw && ID_RE.test(w0.id) && !(e && e.wasMoved === w0.id)) { wasId = w0.id; wasV = items.find((v) => v.id === wasId) || w0; }
       if ((!e || e.busy) && !items.length) return { kind, c, x, items: [], fTotal: 0, fOn: false, loading: true };
     }
     const own = kind === "hist"; // (History shows everything it holds)
@@ -2770,7 +2881,7 @@
     const ucol = kind === "live" || kind === "base" ? currentCol() : kind === "browse" ? c : null;
     if (ucol && !ucol.twitch && !(sortOff() && kind === "live")) {
       const cur = current(), curAt0 = kind === "live" && cur ? items.findIndex((v) => v.id === cur.id) : -1;
-      items = items.filter((v, i) => i <= curAt0 || v.f || v.nx || v.bk || usable(ucol, v));
+      items = items.filter((v, i) => i <= curAt0 || v.f || v.nx || v.bk || v.keep || usable(ucol, v));
     }
     // the filter (funnel above the list): what's playing and what you watched above it always stay
     const fOn = filterLive() && kind !== "idle" && kind !== "hist" && !feedTab && !(c && c.twitch);
@@ -2785,6 +2896,11 @@
     if (fOn && orderOn()) {
       if (kind !== "live") items = ordered(items);
     }
+    // what you put up next while a stream is on waits at the top of Home's tab
+    if (kind === "browse" && c && state.park && state.park.length && parkChan() && c.id === parkChan().id) { const ids = new Set(state.park.map((x) => x.id)); items = [...state.park, ...items.filter((v) => !ids.has(v.id))]; }
+    // the video you were watching when you clicked something in another tab stays at the top of its tab (watched or not),
+    // so going back to it is one click
+    if (wasV) items = [wasV, ...items.filter((v) => v.id !== wasV.id)]; // (first, also when sorting would put a watched one last; until you drag it elsewhere)
     return { kind, c, x, items, fTotal, fOn, feedTab, loading: false };
   };
   const drawList = (tab, fresh) => {
@@ -3081,7 +3197,7 @@
   window.addEventListener("blur", () => { shiftDown = false; });
   // Plays next: with Shift, or (swapped in settings) without it. Swapped while something can't be queued (a stream
   // is on): the plus simply adds to your Feed.
-  const nextMode = () => (cfg && cfg.tv.swipeNextFirst ? !shiftDown && !!current() && !current().tw : shiftDown);
+  const nextMode = () => (cfg && cfg.tv.swipeNextFirst ? !shiftDown && !!current() : shiftDown); // (on a stream too: it waits in Home)
   const can = (api, act) => (act === "rm" ? api.canRm() : isCurRow(api) ? (shiftDown ? !inFeed(api.v.id) && !!state.queue[state.pos + 1] : api.canAdd()) : nextMode() ? canPlayNext(api.v) : api.canAdd()); // (what's playing: always "back in line", whichever way adding goes)
   const isFeedRow = (api) => !!(api.feedRow && api.feedRow());
   const NO_GIVE = 34;
@@ -3133,7 +3249,7 @@
     r.classList.remove("flash"); void r.offsetWidth; r.classList.add("flash");
   };
   const sayNo = (api) => rowMark(api, "no");
-  const whyNot = (api, act) => act === "add" && nextMode() ? (api.v.tw ? "Live streams can’t be queued" : current() && current().tw ? "Plays next works while a YouTube video is on" : "That’s what’s playing") : act === "add" ? (inFeed(api.v.id) ? `Already in your ${nameOf(FEED_ID)}` : api.v.tw ? "Live streams can’t go on your Feed" : "This one can’t move up")
+  const whyNot = (api, act) => act === "add" && nextMode() ? (api.v.tw ? "Live streams can’t be queued" : "That’s what’s playing") : act === "add" ? (inFeed(api.v.id) ? `Already in your ${nameOf(FEED_ID)}` : api.v.tw ? "Live streams can’t go on your Feed" : "This one can’t move up")
     : current() && api.v.id === current().id ? "What’s playing stays in the list" : "This one can’t be removed here";
   const nudge = (api, act, dir) => {
     const w = api.wrap;
@@ -4109,7 +4225,8 @@
         const c = list[i], item = el("div", "com"); item._c = c;
         const head = el("div", "ch");
         head.append(el("b", null, c.author || "Someone"), el("span", null, [c.age, c.likes && `👍 ${c.likes}`].filter(Boolean).join(" · ")));
-        item.append(head, el("div", "ct", c.text));
+        const ct = el("div", "ct"); descInto(ct, c.text || "", v.id); // (times in a comment go there too, as in the description)
+        item.append(head, ct);
         if (motionOn() && k < 20) { item.classList.add("cin"); item.style.animationDelay = `${k * 16}ms`; item.addEventListener("animationend", () => { item.classList.remove("cin"); item.style.animationDelay = ""; }, { once: true }); }
         boxEl.append(item); made.push(item);
       }
@@ -4248,8 +4365,11 @@
         b.addEventListener("click", (e) => {
           if (b._dragged) { b._dragged = false; return; } // that was a drag, not a click
           if (b.classList.contains("chtab") && cfg.tv.chanMenu && state.panel === id) return toggleChanMenu(b, "view"); // the selected main tab opens the channel list
+          if (e.detail > 1) return; // (the second click of a double-click: that's below)
           closeChanMenu(); showPanel(id); if (e.detail > 0) b.blur();
         });
+        // a double-click: that tab's first video plays (on Twitch, its first live stream)
+        b.addEventListener("dblclick", (e) => { if (e.target.closest && e.target.closest(".tx")) return; e.preventDefault(); e.stopPropagation(); closeChanMenu(); if (state.panel !== id) showPanel(id); playFirstInTab(id); });
         return b;
       };
       const closable = (b, fn) => { b._close = fn; return b; };
@@ -4333,6 +4453,7 @@
   // in line after that video, wherever it plays.
   const takeNx = (exceptId) => state.queue.slice(state.pos + 1).filter((x) => x.nx && !x.tw && x.id !== exceptId && !played.has(x.id));
   const putNx = (list, at = state.pos + 1) => {
+    const on = state.queue[state.pos]; if (list && on) list = list.filter((x) => x.id !== on.id); // (never twice: not the one that's on)
     if (!list || !list.length) return;
     const ids = new Set(list.map((x) => x.id));
     state.queue = state.queue.filter((x, i) => i <= state.pos || !ids.has(x.id));
@@ -4404,10 +4525,16 @@
       });
   };
   const refreshList = () => schedulePanel();
-  const chs = { sticky: false, on: false, key: "", cur: -1, t: 0 }; // (the chapters strip, see further down)
+  const chs = { sticky: false, on: false, key: "", cur: -1, t: 0, hover: false }; // (the chapters strip, see further down)
+  const tabOrder = (id) => (ui ? [...ui.ptabs.children].filter((b) => b._id && !b.classList.contains("add")).map((b) => b._id).indexOf(id) : -1);
+  const slideIn = (node, dir) => {
+    if (!node || !dir || !motionOn() || ecoOn() || state.quiet) return;
+    node.animate([{ transform: `translateX(${dir * 26}px)`, opacity: 0.25 }, { transform: "none", opacity: 1 }], { duration: 170, easing: "cubic-bezier(.2,.8,.2,1)" });
+  };
   const showPanel = (which) => {
     if (!ui) return;
     which = which || "";
+    const slideDir = state.panel && which && state.panel !== which && isListTab(state.panel) && isListTab(which) ? Math.sign(tabOrder(which) - tabOrder(state.panel)) : 0; // (from a tab on the left: it comes in from the right)
     if (which !== "info") { state.twInfo = null; state.infoV = null; } // (an offline streamer's page, or another video's Info, is only for that one visit)
     ui.root.classList.toggle("panchat", which === "comments" && ui.root.classList.contains("on-twitch")); // the chat in the panel: the panel itself see-through
     if (ui.root.classList.contains("on-twitch")) setTimeout(() => { if (!ui) return; if (which !== "comments" && !cfg.tv.twitch.chat.show) stopChat(); chatBox(); }, 0); // one chat at a time; none showing: no chat connection at all
@@ -4433,6 +4560,7 @@
     ui.histPB.setAttribute("aria-pressed", String(which === "history"));
     lsSet("ytv:lastpanel", which && which !== "explore" && !which.startsWith("x:") ? which : ""); // opened again like this next time
     ui.pbody._ik = ""; // (opened again: Info and Comments start at the top)
+    if (slideDir) requestAnimationFrame(() => slideIn(ui && ui.pbody, slideDir));
     if (which) renderPanel(changed); else renderTabs();
     wake();
   };
@@ -4707,11 +4835,17 @@
         const t = bit[f]; if (!t) continue;
         if (out.length && f !== "channel") out.push(el("span", "sep", " · "));
         if (f === "age" && v && v.tw && v.since) { out.push(bitNode("up", liveFor(v.since), n === 1 ? "age" : "bit", true), el("span", "sep", " · ")); } // how long they've been live, before the game
-        out.push(f === "channel" ? el("span", "chn", t) : f === "title" ? document.createTextNode(t) : bitNode(f, t, n === 1 ? "age" : "bit", !!(v && v.tw)));
+        out.push(f === "channel" ? el("span", "chn", t) : f === "title" ? document.createTextNode(t) : bitNode(f, t, n === 1 ? "age" : "bit", !!(v && v.tw), v && v.vf));
       }
       return out;
     };
     ui.nT.replaceChildren(...line(1)); ui.nC.replaceChildren(...line(2));
+    const vk = v ? v.id + (v.tw ? ":tw" : "") : "";
+    if (vk !== ui.nT._vk) { ui.nT._vk = vk;
+      if (motionOn() && !ecoOn()) {
+        ui.nT.animate([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: "cubic-bezier(.2,.8,.2,1)" });
+        ui.nC.animate([{ opacity: 0, transform: "translateY(3px)" }, { opacity: 1, transform: "none" }], { duration: 240, delay: 140, easing: "cubic-bezier(.2,.8,.2,1)", fill: "backwards" });
+      } }
     ui.nT.hidden = !ui.nT.childNodes.length; ui.nC.hidden = !ui.nC.childNodes.length;
     ui.prevB.disabled = !state.history.length;
     refreshCreatorButton();
@@ -4725,9 +4859,20 @@
   // ---------------------------------------------------------------- playback
   // (the channels you left are remembered, the last 8 of them: the session is saved often, so it stays small)
   const trimMem = () => { const ks = Object.keys(state.mem); if (ks.length > 8) for (const k of ks.sort((a, b) => (state.mem[a].at || 0) - (state.mem[b].at || 0)).slice(0, ks.length - 8)) delete state.mem[k]; };
-  const saveSession = () => { syncFeed(); trimMem(); writeSession({ colId: state.colId || "", queue: state.queue.slice(0, 150), pos: state.pos, history: state.history.slice(-50),
+  // (the window kept is around what's playing, not the first 150: a long evening no longer cuts off what's on and what
+  // you lined up after it; anything you put up next further down always comes along)
+  const sessWin = () => { const off = Math.max(0, state.pos - 60), q = state.queue.slice(off, state.pos + 150), far = state.queue.slice(state.pos + 150).filter((v) => !!v && !!(v.nx || v.f || v.bk));
+    return { queue: q.concat(far), pos: state.pos - off, history: state.history.map((i) => i - off).filter((i) => i >= 0 && i < q.length).slice(-50) }; };
+  // What you lined up yourself is also kept in this browser (YouTube's own storage on your computer, nothing leaves it), so
+  // it survives what the tab's session doesn't: YTV being updated or reinstalled, the tab closed, the browser restarted.
+  const UPNEXT_KEY = "ytv:upnext";
+  const saveUpNext = () => { const col = currentCol(); if (!col || col.feed) return;
+    const src = col.twitch ? (state.park || []) : state.queue.slice(state.pos + 1).filter((x) => x && (x.nx || x.bk));
+    const items = src.filter((x) => x && !x.tw && ID_RE.test(x.id)).slice(0, 80).map((x) => { const y = { ...x }; delete y.w; return y; });
+    lsSet(UPNEXT_KEY, { col: col.id, at: Date.now(), items }); };
+  const saveSession = () => { syncFeed(); trimMem(); saveUpNext(); const sw = sessWin(); writeSession({ colId: state.colId || "", queue: sw.queue, pos: sw.pos, history: sw.history,
     stay: state.stay, base: state.base ? state.base.slice(0, 120) : null, from: state.from, t: state.t, mem: state.mem, liveAt,
-    xtabs: (state.xtabs || []).map((x) => ({ ...x, items: x.items.slice(0, 40) })) }); };
+    xtabs: (state.xtabs || []).map((x) => ({ ...x, items: x.items.slice(0, 40) })), park: (state.park || []).slice(0, 80) }); };
   // Each channel remembers its lineup, the video that was on and where you were in it.
   // Lists older than this are loaded again when you come back (what you lined up yourself stays).
   const STALE_MS = 2 * 3600 * 1000;
@@ -4766,6 +4911,24 @@
       if (ui) { if (state.panel === tab) ui.pbody.scrollTop = 0; if (ui.vgrid && !ui.vgrid.hidden && grid.tab === tab) { ui.vgrid.scrollTop = 0; drawGrid(); } }
     } catch {} finally { autoBusy = false; }
   };
+  // Back after an hour or more (the app in the background, or no mouse or key for that long): every list loads fresh.
+  // What's on stays on, and everything you lined up stays: put up next, moved back, waiting from a stream, your Feed.
+  const AWAY_MS = 60 * 60000;
+  let lastHere = Date.now(), allBusy = false;
+  const refreshAll = async () => {
+    if (!ui || !cfg || allBusy) return; allBusy = true;
+    try {
+      for (const [id, e] of [...browse]) if (!e.busy) browse.delete(id); // (the other tabs: fresh when you look at them)
+      for (const m of Object.values(state.mem)) { m.at = 0; m.stale = true; } // (channels you left: a fresh list there too, with what you lined up)
+      liveAt = 0; await autoRefresh(); // (the list that's playing)
+      if (cfg.tv.twitch.enabled) twitchTick();
+      schedulePanel(); if (gridShown()) drawGrid();
+    } catch {} finally { allBusy = false; }
+  };
+  const hereNow = () => { const now = Date.now(); if (now - lastHere >= AWAY_MS) refreshAll(); lastHere = now; };
+  for (const t of ["pointerdown", "keydown", "wheel"]) document.addEventListener(t, (e) => { if (e.isTrusted) hereNow(); }, { capture: true, passive: true });
+  { let mt = 0; document.addEventListener("mousemove", (e) => { if (!e.isTrusted || Date.now() - mt < 2000) return; mt = Date.now(); hereNow(); }, { capture: true, passive: true }); }
+  document.addEventListener("visibilitychange", () => { if (document.hidden) lastHere = Date.now(); else hereNow(); });
   // what you lined up yourself: put up next, on your Feed, or moved back. A list rebuilt (refresh, or coming back
   // after a while) keeps these, wherever they are in it.
   const mineOf = (v) => !!v && !!(v.nx || v.f || v.bk);
@@ -4809,19 +4972,34 @@
   // Twitch: its player sits over YouTube's (paused) one, or over any other YouTube page. The mouse goes to Twitch's
   // player itself (its volume and quality controls, and hover overlays like card pop-ups, work as on Twitch); YTV's
   // helper inside it (src/twitch-frame.js) passes your keys, mouse movement and double-clicks back to YTV.
-  const TW_PLAYER = "https://player.twitch.tv/", TW_ORIGIN = "https://player.twitch.tv";
+  const TW_PLAYER = "https://player.twitch.tv/", TW_ORIGIN = "https://player.twitch.tv", TW_SITE = "https://www.twitch.tv", TW_EXT = /^https:\/\/[a-z0-9-]+\.ext-twitch\.tv$/; // (the full site and its extensions: only with Extensions on)
   const TW_LOGIN = /^[a-z0-9_]{2,25}$/, TW_VOD = /^\d{1,15}$/, TW_Q = /^[\w]{1,12}$/;
   const twEvents = []; // what the player said lately (for the health report)
   const tw = { muted: false, vol: 1, playing: false, waitT: 0, warmT: 0 };
   window.addEventListener("message", (e) => {
-    if (e.origin !== TW_ORIGIN || !ui) return; // only Twitch's player, nobody else
+    const fromExt = TW_EXT.test(e.origin); // (a Twitch extension over the stream: only the mouse, scrolls and keys it passes on)
+    if ((e.origin !== TW_ORIGIN && e.origin !== TW_SITE && !fromExt) || !ui) return; // only Twitch's player (or, with Extensions on, its full page and its extensions), nobody else
     const mine = e.data && typeof e.data === "object" && e.data.ytvTw && typeof e.data.ytvTw === "object" ? e.data.ytvTw : null; // from YTV's helper in the player
     if (!mine) return;
+    if (typeof mine.ext === "number" && e.origin === TW_SITE) {
+      const f = ui.root.querySelector(".twframe"), p = ui.root.querySelector(".twprobe"), v = current();
+      if (p && p.contentWindow === e.source && tw.probeLogin) { const who = tw.probeLogin; twProbeStop(); twExtLearn(who, mine.ext > 0); return; } // (the look out of sight)
+      if (f && f.contentWindow === e.source && v && v.tw) twExtLearn(v.login, mine.ext > 0);
+      return;
+    }
+    if (typeof mine.vt === "number" && e.origin === TW_ORIGIN) { const f = ui.root.querySelector(".twframe"), v = current(); if (f && f.contentWindow === e.source && v && v.tw && v.vod) vodSave(v.vod, mine.vt, Number(mine.vd) || 0); return; }
+    if (mine.xs && typeof mine.xs === "object" && e.origin === TW_SITE) { const p = ui.root.querySelector(".twprobe"), x = mine.xs; const k = `${x.probe ? "check" : "full page"}: ${x.playing ? "playing" : "not playing yet"}, ${x.frames | 0} frames, ${x.ext | 0} extension${(x.ext | 0) === 1 ? "" : "s"}`; if (k !== tw.xsLast) { tw.xsLast = k; xlog(k + (p && p.contentWindow === e.source ? "" : "")); } return; }
+    if (fromExt && !(mine.move || mine.dbl || mine.click || typeof mine.key === "string" || typeof mine.wheel === "number" || typeof mine.swipe === "number")) return;
+    if (mine.hello) state.twIdleSaid = undefined; // (a new player: tell it where YTV's UI stands)
     if (mine.hello) { const f = ui.root.querySelector(".twframe"); if (f && f.contentWindow === e.source) twFrameCmd(f, { cmd: "go" }); return; } // a player that loaded ahead and is wanted now: go
     if (mine.going) { clearInterval(tw.goT); return; }
     if (typeof mine.key === "string" && mine.key.length <= 12 && state.forwardKey) { state.forwardKey(mine); return; } // a key pressed over the stream
     if (mine.move) { state.twIdleAt = Date.now(); if (state.overVideo) state.overVideo(); if (state.syncControls) state.syncControls(); return; } // the mouse over the stream wakes YTV's UI
-    if (mine.dbl) { toggleFullscreen(); return; }
+    if (mine.dbl) {
+      const now = performance.now(); if (now - (tw.dblAt || 0) < 600) return; tw.dblAt = now; // (the extension and Twitch's page can both report the same double-click)
+      if (cfg && cfg.tv.twitch.ext) xlog(`double-click from ${fromExt ? "the extension" : e.origin === TW_SITE ? "Twitch's page" : "the player"}: ${document.fullscreenElement ? "leaving" : "going"} full screen`);
+      toggleFullscreen(); return;
+    }
     if (mine.click) { if (state.panel && !state.edgeOpened && ui.root.classList.contains("show-panel")) showPanel(""); return; } // a click on the stream: the list closes (opened with its key, as on YouTube)
     if (typeof mine.swipe === "number") { sideSwipe({ deltaX: mine.swipe, deltaMode: 0 }, true); return; } // sideways over the stream: next / back
     if (typeof mine.wheel === "number") { if (state.gridWheel) state.gridWheel({ dy: mine.wheel, notch: !!mine.notch }); return; }
@@ -4831,7 +5009,14 @@
     try { twEvents.push(JSON.stringify(mine).slice(0, 120)); if (twEvents.length > 12) twEvents.shift(); } catch {}
     if (mine.playing) { tw.playing = true; if (mine.muted) { tw.muted = true; toast("The browser held the sound back — press M, or use the stream’s volume"); } }
   });
-  const twFrameCmd = (f, m) => { try { if (f && f.contentWindow) f.contentWindow.postMessage({ ytvTw: m }, TW_ORIGIN); } catch {} };
+  // While a stream is on, no video of YouTube's page plays behind it (its own player after an ad or a reload, a preview
+  // on the page underneath): any that starts is paused at once.
+  for (const t of ["play", "playing"]) document.addEventListener(t, (e) => {
+    const v = e.target; if (!ui || !v || v.tagName !== "VIDEO" || !ui.root.classList.contains("on-twitch")) return;
+    if (ui.host.contains(v) || (ui.root.getRootNode && ui.root.getRootNode().contains && ui.root.getRootNode().contains(v))) return; // (never YTV's own)
+    try { v.pause(); } catch {}
+  }, true);
+  const twFrameCmd = (f, m) => { try { if (f && f.contentWindow) f.contentWindow.postMessage({ ytvTw: m }, f.dataset.full ? TW_SITE : TW_ORIGIN); } catch {} };
   const twCmd = (cmd, extra = {}) => twFrameCmd(ui && ui.root.querySelector(".twframe"), { cmd, ...extra });
   const twKey = (e) => { // Space / K pause and play, M and ↑ ↓ for the stream's sound (a click on the picture never pauses)
     const k = e.key;
@@ -4839,22 +5024,102 @@
     if (k === "m" || k === "M") return () => twCmd("mutetoggle"); // (the stream says which it is now)
     return null;
   };
+  // Twitch past broadcasts: where you stopped, kept here on your computer (the last 200, for two months). Watched to the
+  // last minute: it starts at the beginning again.
+  const VOD_KEY = "ytv:twvod";
+  const vodAt = (id) => { const m = lsGet(VOD_KEY, {}) || {}, x = m[id]; return Array.isArray(x) && Date.now() - x[2] < 60 * 86400000 && x[0] >= 30 && !(x[1] > 0 && x[0] > x[1] - 60) ? Math.floor(x[0]) : 0; };
+  const vodSave = (id, t, d) => {
+    if (!TW_VOD.test(String(id)) || !(t >= 0)) return;
+    const m = lsGet(VOD_KEY, {}) || {}; delete m[id];
+    if (!(d > 0 && t > d - 60)) m[id] = [Math.round(t), Math.round(d || 0), Date.now()];
+    const keys = Object.keys(m); for (const k of keys.slice(0, Math.max(0, keys.length - 200))) delete m[k];
+    lsSet(VOD_KEY, m);
+  };
   const twSrc = (v, warm) => {
     const q = TW_Q.test(cfg.tv.twitch.quality || "") ? cfg.tv.twitch.quality : "chunked";
-    const what = v.vod ? `video=v${v.vod}` : `channel=${encodeURIComponent(v.login)}`;
-    return `${TW_PLAYER}?${what}&parent=www.youtube.com&autoplay=true&muted=${warm ? "true" : "false"}&ytvq=${q}${warm ? "&ytvwarm=1" : ""}`;
+    const at = v.vod ? vodAt(v.vod) : 0, tp = at ? `&time=${Math.floor(at / 3600)}h${Math.floor((at % 3600) / 60)}m${at % 60}s` : ""; // (a past broadcast: from where you left it)
+    const what = v.vod ? `video=v${v.vod}${tp}` : `channel=${encodeURIComponent(v.login)}`;
+    const lv = cfg.tv.twitch.level, loud = lv === "auto" ? "auto" : lv === "boost" ? Math.max(0, Math.min(12, cfg.tv.twitch.loud | 0)) : 0; // (Twitch evens nothing out: YTV's helper in the player levels it)
+    const qp = q === "auto" ? "" : `&quality=${q}`; // (Twitch's player also takes the quality from its address, so it starts there instead of at a small one)
+    return `${TW_PLAYER}?${what}&parent=www.youtube.com&autoplay=true&muted=${warm ? "true" : "false"}${qp}&ytvq=${q}&ytvloud=${loud}${warm ? "&ytvwarm=1" : ""}`;
+  };
+  // Extensions (Settings → Twitch): a live stream plays in Twitch's full page, the only place Twitch loads a streamer's
+  // extensions (Deck Tracker…). Twitch's pages refuse to be shown inside another site, so for this tab only the
+  // background lifts that refusal for Twitch's own frames (you allow it when you switch Extensions on). YTV's helper
+  // hides everything on the page but the player.
+  const twFullSrc = (v) => `${TW_SITE}/${encodeURIComponent(v.login)}?ytvfull=1&ytvq=${TW_Q.test(cfg.tv.twitch.quality || "") ? cfg.tv.twitch.quality : "chunked"}&ytvloud=${cfg.tv.twitch.level === "auto" ? "auto" : cfg.tv.twitch.level === "boost" ? Math.max(0, Math.min(12, cfg.tv.twitch.loud | 0)) : 0}`;
+  // Only streamers that use extensions get the full page. Everyone else plays in the light player; for a streamer YTV
+  // hasn't looked at yet (or not for two weeks), Twitch's full page loads out of sight, still and silent, while you
+  // watch the light one. If it shows an extension, the stream moves to the full page once; if not, nothing changes.
+  const EXT_RECHECK_MS = 14 * 86400000;
+  // Extensions status (temporary, while we find out why it stopped working): what YTV decides for each stream and what
+  // Twitch's page shows, in a small box at the bottom left. × hides it until the next reload. Only with Extensions on.
+  const xlog = (msg) => {
+    if (!ui || !cfg || !cfg.tv.twitch.ext || !cfg.tv.twitch.debug || state.xdOff) return; // (Settings → Twitch → Debug)
+    const d = new Date(), ts = `${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+    tw.xd = (tw.xd || []).concat(ts + "  " + msg).slice(-12);
+    let box = ui.root.querySelector(".twxd"); if (!box) { box = el("div", "twxd"); ui.root.append(box); }
+    const copy = btn("Copy", "Copy these lines", async () => { try { await navigator.clipboard.writeText(["YTV " + SW.VERSION + " · Twitch extensions", ...tw.xd].join("\n")); copy.textContent = "Copied"; setTimeout(() => { copy.textContent = "Copy"; }, 1500); } catch { copy.textContent = "Couldn't copy"; } }, "twxdc");
+    box.replaceChildren(btn("×", "Close", () => { box.remove(); state.xdOff = true; }, "twxdx"), copy, el("b", null, "Twitch extensions"), ...tw.xd.map((l) => el("div", null, l)));
+    try { console.log("[YTV extensions]", msg); } catch {}
+  };
+  const twExtKnown = (login) => (cfg.tv.twitch.extSeen || {})[login] || null;
+  const twFullFor = (login) => { const k = twExtKnown(login); return !!k && k[0] === 1; };
+  const twProbeFor = (login) => { const k = twExtKnown(login); return !k || (k[0] === 0 && Date.now() - k[1] > EXT_RECHECK_MS); };
+  // (1.88 looked with the stream held still, when Twitch doesn't bring extensions in: its "none" answers are forgotten once)
+  const twExtFix = () => { if (!cfg || !cfg.tv.twitch.ext || (cfg.tv.twitch.extSeenV | 0) >= 3) return; const s0 = cfg.tv.twitch.extSeen || {}, s1 = {}; for (const [k, x] of Object.entries(s0)) if (x[0] === 1) s1[k] = x; cfg.tv.twitch.extSeen = s1; cfg.tv.twitch.extSeenV = 3; writeCfg(); }; // (and once more after 1.89, whose look was off the screen)
+  const twProbeStop = () => { clearTimeout(tw.probeT); clearTimeout(tw.probeEnd); const p = ui && ui.root.querySelector(".twprobe"); if (p) p.remove(); tw.probeLogin = ""; };
+  const twProbe = (v) => {
+    twProbeStop();
+    if (!cfg.tv.twitch.ext || !v || !v.tw || v.vod || v.off || !TW_LOGIN.test(v.login)) return;
+    if (ecoOn()) { xlog(`${v.login}: battery saver is on, the check for extensions waits`); return; } // (a second Twitch page, even a quiet one, costs battery)
+    if (!twProbeFor(v.login)) { const k = twExtKnown(v.login); xlog(`${v.login}: no check needed (known: ${k && k[0] ? "has extensions" : "none, checked " + Math.round((Date.now() - (k ? k[1] : 0)) / 86400000) + " d ago"})`); return; }
+    xlog(`${v.login}: checking for extensions out of sight in 5 s`);
+    tw.probeT = setTimeout(() => { // (once the light stream has settled)
+      const cur = current(); if (!ui || !cur || !cur.tw || cur.login !== v.login || document.hidden) { xlog("check skipped (stream changed or tab hidden)"); return; }
+      chrome.runtime.sendMessage({ ytv: "twFull", on: true }).then((r) => {
+        if (!r || !r.ok || !ui) { xlog(`check: Chrome didn't allow Twitch's page here (${r && r.error ? r.error : "no answer"})`); return; }
+        xlog("check: Twitch's page loading out of sight" + (r.note ? ` (${r.note})` : ""));
+        const pf = document.createElement("iframe"); pf.className = "twprobe"; pf.tabIndex = -1; pf.setAttribute("aria-hidden", "true");
+        pf.setAttribute("sandbox", "allow-scripts allow-same-origin"); pf.allow = "autoplay";
+        const full = twFullSrc(v).replace(/ytvq=\w+/, "ytvq=360p30").replace(/ytvloud=\w+/, "ytvloud=0") + "&ytvprobe=1"; pf.src = full;
+        tw.probeLogin = v.login; ui.root.append(pf);
+        tw.probeEnd = setTimeout(() => { xlog("check: no answer in 60 s, left for next time"); twProbeStop(); }, 60000); // (no answer: leave it for next time)
+      }).catch((err) => xlog("check failed: " + String(err && err.message || err).slice(0, 80)));
+    }, 5000);
+  };
+  const twFullWanted = (v, warm) => !!(cfg.tv.twitch.ext && !warm && !v.vod && TW_LOGIN.test(v.login) && twFullFor(v.login));
+  const twExtLearn = async (login, has) => {
+    if (!TW_LOGIN.test(login || "")) return;
+    const seen = { ...(cfg.tv.twitch.extSeen || {}) }; delete seen[login]; seen[login] = [has ? 1 : 0, Date.now()];
+    cfg.tv.twitch.extSeen = seen; await writeCfg();
+    xlog(`${login}: noted as ${has ? "using extensions" : "without extensions"}`);
+    // none on this stream: it goes on in the light player right away (once; next time it starts there)
+    const v = current(), f = ui && ui.root.querySelector(".twframe");
+    if (!has && f && f.dataset.full && v && v.tw && !v.vod && v.login === login) { f.remove(); playTwitch(v); }
+    // found while you watch the light player: the stream moves to the full page, once
+    if (has && f && !f.dataset.full && v && v.tw && !v.vod && v.login === login) { xlog(`${login}: moving the stream to the full page`); f.remove(); playTwitch(v); }
   };
   const twKeyOf = (v) => (v.vod ? "v" + v.vod : v.login);
   const newTwFrame = (v, warm) => {
     if (!(v.vod ? TW_VOD.test(v.vod) : TW_LOGIN.test(v.login))) return null;
     const f = document.createElement("iframe"); f.className = warm ? "twwarm" : "twframe"; f.dataset.k = twKeyOf(v);
-    f.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture"; f.tabIndex = -1;
-    const src = twSrc(v, warm); f.src = src;
+    f.allow = "autoplay; encrypted-media; picture-in-picture"; f.tabIndex = -1; // (no full screen of its own: Twitch's player went full screen on a double-click too, at the same time as YTV, and the two undid each other; YTV does it)
+    if (twFullWanted(v, warm)) {
+      f.dataset.full = "1";
+      f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-forms allow-presentation"); // (it can never take over the YouTube page)
+      chrome.runtime.sendMessage({ ytv: "twFull", on: true }).then((r) => {
+        if (r && r.ok) { const full = twFullSrc(v); f.src = full; return; }
+        delete f.dataset.full; f.removeAttribute("sandbox"); const src = twSrc(v, false); f.src = src;
+        xlog(`full page refused by Chrome (${r && r.error ? r.error : "no answer"}): playing the light player`);
+        toast("Extensions need the browser’s OK: switch them off and on in settings → Twitch");
+      }).catch(() => { delete f.dataset.full; f.removeAttribute("sandbox"); const src = twSrc(v, false); f.src = src; });
+    } else { const src = twSrc(v, warm); f.src = src; }
     return f;
   };
   // Point at a live stream in the list a moment and its player starts loading out of sight, so a click plays it at once.
   const warmTwitch = (v) => {
-    if (!ui || !v || !v.tw || v.off || v.vod) return;
+    if (!ui || !v || !v.tw || v.off || v.vod || ecoOn() || (cfg && twFullWanted(v, false))) return; // (battery saver: no second stream playing out of sight; a streamer with extensions: the full page loads when picked)
     const cur = ui.root.querySelector(".twframe");
     if (cur && cur.dataset.k === twKeyOf(v)) return;
     const old = ui.root.querySelector(".twwarm");
@@ -4867,7 +5132,7 @@
   const hideTwitch = () => {
     if (!ui) return;
     for (const n of ui.root.querySelectorAll(".twframe, .twwarm")) n.remove();
-    ui.root.classList.remove("on-twitch", "panchat"); clearTimeout(tw.warmT); clearInterval(tw.goT);
+    ui.root.classList.remove("on-twitch", "panchat"); clearTimeout(tw.warmT); clearInterval(tw.goT); twProbeStop();
     state.twVod = null;
     stopChat();
     ui.comB.title = "Comments"; ui.comB.setAttribute("aria-label", "Comments");
@@ -4877,7 +5142,7 @@
     state.t = 0; saveSession();
     ui.root.classList.remove("show-msg", "show-start");
     // no need for a YouTube video page first: Twitch's player simply goes over whatever page you're on (much faster)
-    if (onWatchTv()) cmd({ cmd: "pause" }); else pauseYouTube();
+    if (onWatchTv()) cmd({ cmd: "pause" }); pauseYouTube(); // (both: YouTube's player, and any other video on the page)
     state.twVod = vod;
     const what = vod || v;
     let f = ui.root.querySelector(".twframe");
@@ -4896,6 +5161,9 @@
     ui.root.classList.add("on-twitch");
     ui.comB.title = "Chat (O) · Shift+O: move it between the video and the list"; ui.comB.setAttribute("aria-label", "Chat");
     if (!vod && chatWanted()) startChat(v); else stopChat(); // the chat only runs while you can see it (and starts with what was just said)
+    twExtFix();
+    if (!vod) xlog(`${v.login}: plays in the ${f.dataset.full ? "full page (with extensions)" : "light player"}`);
+    if (!vod && !f.dataset.full) twProbe(v); else twProbeStop(); // (does this streamer use extensions? looked at out of sight)
     ui.curtain.style.display = "none";
     clearTimeout(state.startTimer);
     state.lastEvt = "playing"; state.twIdleAt = Date.now();
@@ -4905,8 +5173,10 @@
   // While YTV is open: look again every 90 s. New streams join the Twitch channel (in your order) and you hear who went live.
   let twWatchT = 0, twKnown = null;
   const stopTwitchWatch = () => { clearInterval(twWatchT); twWatchT = 0; twKnown = null; };
+  let twTickN = 0;
   const twitchTick = async () => {
     if (!ui || !cfg || !cfg.tv.twitch.enabled || !cfg.tv.twitch.logins.length || document.hidden) return;
+    if (ecoOn() && twTickN++ % 2) return; // (battery saver: every 3 minutes instead of 1½)
     const items = await twitchLive(true);
     if (!ui) return;
     const ids = new Set(items.filter((v) => !v.off).map((v) => v.id));
@@ -4917,6 +5187,10 @@
       const cur = current(), byId = new Map(items.map((v) => [v.id, v]));
       const next = items.slice();
       if (cur && !byId.has(cur.id)) next.splice(Math.min(state.pos, next.length), 0, cur); // it just ended: keep it until you move on
+      const nowV = cur && cur.tw && !cur.vod ? byId.get(cur.id) : null, endedNow = !!(cur && cur.tw && !cur.vod && (!nowV || nowV.off));
+      if (!endedNow) state.twEnd = null;
+      else if (!state.twEnd || state.twEnd.id !== cur.id) state.twEnd = { id: cur.id, at: Date.now(), done: false };
+      else if (!state.twEnd.done && Date.now() - state.twEnd.at > 150000 && chat.login === cur.login) { state.twEnd.done = true; chatEnded(); }
       state.queue = next; state.pos = Math.max(0, next.findIndex((v) => cur && v.id === cur.id));
       state.history = [];
       saveSession(); refreshList(); showNow();
@@ -5058,8 +5332,40 @@
     const per = sb.cols * sb.rows, page = Math.floor(idx / per), k = idx % per;
     return { url: sb.base.replace("$L", String(sb.i)).replace("$N", sb.name.replace("$M", String(page))) + "&sigh=" + encodeURIComponent(sb.sigh).replace(/%24/g, "$"), x: (k % sb.cols) * sb.w, y: Math.floor(k / sb.cols) * sb.h };
   };
+  // "Most replayed": YouTube's graph of where people watch again, shown above the line all the time (faint; clearer
+  // while you point at the bar). From the video's page, which YTV has usually read already for its description.
+  const heatOf = (data) => {
+    try {
+      // (YouTube has kept it in two places over time: newer pages as a list of "markers", older ones as "heat markers")
+      for (const e of findAll(data, "macroMarkersListEntity")) {
+        const L = e && e.markersList;
+        if (L && L.markerType === "MARKER_TYPE_HEATMAP" && Array.isArray(L.markers) && L.markers.length)
+          return L.markers.map((x) => [Number(x.startMillis) / 1000, Number(x.durationMillis) / 1000, Number(x.intensityScoreNormalized)]).filter((a) => a.every(Number.isFinite)).slice(0, 400);
+      }
+      const hr = findAll(data, "heatmapRenderer")[0], old = hr && Array.isArray(hr.heatMarkers) ? hr.heatMarkers.map((m) => m && m.heatMarkerRenderer).filter(Boolean) : [];
+      if (old.length) return old.map((x) => [Number(x.timeRangeStartMillis) / 1000, Number(x.markerDurationMillis) / 1000, Number(x.heatMarkerIntensityScoreNormalized)]).filter((a) => a.every(Number.isFinite)).slice(0, 400);
+    } catch {}
+    return null;
+  };
+  const pbHeat = (id) => {
+    const old = pb.el && pb.el.querySelector(".pbheat"); if (old) old.remove();
+    if (!pb.el || !ID_RE.test(id || "")) return;
+    watchData(id).then((d) => {
+      const mk = heatOf(d.data); if (!mk || mk.length < 4 || pb.forId !== id || !pb.el) return;
+      const end = Math.max(...mk.map(([s0, d0]) => s0 + d0)); if (!(end > 0)) return;
+      // a smooth outline through the middle of each stretch, filled down to the line
+      const pts = mk.map(([s0, d0, k]) => [((s0 + d0 / 2) / end) * 1000, 100 - Math.max(0, Math.min(1, k)) * 92]);
+      let dd = `M0 100 L0 ${pts[0][1].toFixed(1)}`;
+      for (let i = 0; i < pts.length - 1; i++) { const [x0, y0] = pts[i], [x1, y1] = pts[i + 1], mx = (x0 + x1) / 2; dd += ` Q${x0.toFixed(1)} ${y0.toFixed(1)} ${mx.toFixed(1)} ${((y0 + y1) / 2).toFixed(1)}`; }
+      dd += ` L1000 ${pts[pts.length - 1][1].toFixed(1)} L1000 100 Z`;
+      const box = el("div", "pbheat"); box.append(svgPath("0 0 1000 100", dd)); // (not "pbh": that's the play head)
+      const line = pb.el.querySelector(".pbl"); if (line) line.prepend(box);
+    }).catch(() => {});
+  };
   const pbMeta = (id, desc, sbSpec) => { // a video started: its chapters and preview pictures
     pb.forId = id; pb.chapters = parseChapters(desc); pb.sb = parseSb(sbSpec); pb.dur = 0;
+    { const old = pb.el && pb.el.querySelector(".pbheat"); if (old) old.remove(); }
+    clearTimeout(pb.heatT); pb.heatT = setTimeout(() => { if (pb.forId === id && !document.hidden) pbHeat(id); }, 2500); // (a moment after the video starts: the page it comes from is usually being read for the video's details anyway, and is shared)
     if (pb.el) { pb.el.classList.toggle("haschap", pb.chapters.length > 0); chs.sticky = false; showChapters(false); }
     if (pb.el) pb.el.querySelectorAll(".pbc").forEach((n) => n.remove());
   };
@@ -5100,6 +5406,7 @@
   const pbMeasure = () => { if (pb.el) { const r = pb.line.getBoundingClientRect(), z = (cfg ? cfg.tv.uiScale : 100) / 100; pb.w = r.width / z; pb.x0 = r.left; pb.wPx = r.width; } };
   const pbHover = (e) => {
     const v = vidEl(), dur = v && Number.isFinite(v.duration) ? v.duration : 0; if (!dur) return;
+    if (chs.on && pb.chSync) { chs.hover = true; pb.chSync(e.clientX); } // (the chapters above follow along)
     if (!pb.wPx || !pb.drag) pbMeasure();
     const f = Math.min(1, Math.max(0, (e.clientX - pb.x0) / Math.max(1, pb.wPx))), t = f * dur;
     pb.hoverT = t;
@@ -5116,8 +5423,8 @@
     const tip = el("div", "pbtip"), im = el("div", "pbim"), tipT = el("span", "pbtt"), tipC = el("span", "pbcn"); im.hidden = true;
     tip.append(im, tipC, tipT); tr.append(buf, fill); line.append(tr, handle, tip);
     line.addEventListener("pointermove", pbHover);
-    line.addEventListener("pointerdown", (e) => { if (e.button) return; e.preventDefault(); pb.drag = true; box.classList.add("drag"); try { line.setPointerCapture(e.pointerId); } catch {} pbMeasure(); pbHover(e); });
-    const up = (e) => { if (!pb.drag) return; pb.drag = false; box.classList.remove("drag"); try { line.releasePointerCapture(e.pointerId); } catch {} if (pb.hoverT >= 0) cmd({ cmd: "seekto", start: pb.hoverT, done: true }); setTimeout(() => pbSync(true), 60); };
+    line.addEventListener("pointerdown", (e) => { if (e.button) return; e.preventDefault(); pb.quietAt = Date.now(); pb.drag = true; box.classList.add("drag"); try { line.setPointerCapture(e.pointerId); } catch {} pbMeasure(); pbHover(e); });
+    const up = (e) => { if (!pb.drag) return; pb.drag = false; pb.quietAt = Date.now(); box.classList.remove("drag"); try { line.releasePointerCapture(e.pointerId); } catch {} if (pb.hoverT >= 0) cmd({ cmd: "seekto", start: pb.hoverT, done: true }); setTimeout(() => pbSync(true), 60); };
     line.addEventListener("pointerup", up); line.addEventListener("pointercancel", up);
     const L = el("div", "pbg l"), R = el("div", "pbg r");
     const playB = iconBtn("pause", "Pause", () => { const v = vidEl(); if (v) cmd({ cmd: v.paused ? "play" : "pause" }); }, "solid");
@@ -5129,6 +5436,13 @@
     vol.addEventListener("pointermove", (e) => { if (vol.classList.contains("drag")) setVol(e); });
     const volUp = (e) => { vol.classList.remove("drag"); try { vol.releasePointerCapture(e.pointerId); } catch {} };
     vol.addEventListener("pointerup", volUp); vol.addEventListener("pointercancel", volUp);
+    // the scroll wheel over the speaker or its slider: louder / quieter in steps of 5
+    vw.addEventListener("wheel", (e) => {
+      const v = vidEl(); if (!v || !e.deltaY) return; e.preventDefault(); e.stopPropagation();
+      const now = Math.round((v.muted ? 0 : v.volume) * 100), to = Math.min(100, Math.max(0, Math.round((now + (e.deltaY < 0 ? 5 : -5)) / 5) * 5));
+      if (v.muted && to > 0) cmd({ cmd: "mute" });
+      volF.style.transform = `scaleY(${to / 100})`; cmd({ cmd: "vol", v: to }); vw.classList.add("wheel"); clearTimeout(vw._wt); vw._wt = setTimeout(() => vw.classList.remove("wheel"), 900); wake();
+    }, { passive: false });
     const time = el("span", "pbtime"), timeA = el("span", null, "0:00"), timeB = el("i", null, " / 0:00"); time.append(timeA, timeB);
     const qB = btn("", "Picture quality for this video", () => { if (!ui.pop.hidden) return closePop(); pb.qAnchor = qB; cmd({ cmd: "qlist" }); }, "pbq");
     const fsB = iconBtn("fs", "Full screen", () => toggleFullscreen());
@@ -5144,8 +5458,35 @@
     const strip = el("div", "chs"), zone = el("div", "chz");
     const stay = () => clearTimeout(chs.t), leave = () => { clearTimeout(chs.t); if (!chs.sticky) chs.t = setTimeout(() => showChapters(false), 320); };
     zone.addEventListener("mouseenter", () => { stay(); if (!chs.on) showChapters(true); }); zone.addEventListener("mouseleave", leave);
-    strip.addEventListener("mouseenter", stay); strip.addEventListener("mouseleave", leave);
-    strip.addEventListener("wheel", (e) => { e.stopPropagation(); if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); strip.scrollLeft += e.deltaY; } }, { passive: false });
+    strip.addEventListener("mouseenter", stay); strip.addEventListener("mouseleave", (e) => { chs.hover = false; leave(e); });
+    // the pointer's place across the strip is the place in the video's chapters: all the way left the first ones, all the
+    // way right the last ones (a little room at each end, so the very first and last are easy to reach). It glides there.
+    let chRaf = 0, chGoal = 0;
+    const chGlide = () => {
+      chRaf = 0; const d = chGoal - strip.scrollLeft;
+      if (Math.abs(d) < 0.5) { strip.scrollLeft = chGoal; return; }
+      strip.scrollLeft += d * 0.22; chRaf = requestAnimationFrame(chGlide);
+    };
+    // In step with the line below: wherever the pointer is, the chapter that part of the video belongs to sits right
+    // under it, and at the exact spot where a chapter starts on the line, that chapter's card starts under the pointer
+    // (in between, its card slides along in proportion). Over the strip and over the line alike.
+    pb.chSync = (clientX) => {
+      if (!pb.chapters.length) return;
+      const max = strip.scrollWidth - strip.clientWidth; if (max <= 0) return;
+      const v = vidEl(), dur = v && Number.isFinite(v.duration) ? v.duration : 0; if (!(dur > 0)) return;
+      const lr = line.getBoundingClientRect(), sr = strip.getBoundingClientRect(); if (!lr.width || !strip.clientWidth) return;
+      const z = sr.width / strip.clientWidth || 1; // (YTV's size setting zooms everything)
+      const t = Math.min(1, Math.max(0, (clientX - lr.left) / lr.width)) * dur;
+      const k = Math.max(0, chapterIndex(t)), c0 = pb.chapters[k], c1 = pb.chapters[k + 1], card = strip.children[k]; if (!c0 || !card) return;
+      const nextCard = strip.children[k + 1], step = nextCard ? nextCard.offsetLeft - card.offsetLeft : card.offsetWidth;
+      const frac = Math.min(1, Math.max(0, (t - c0.t) / Math.max(0.5, (c1 ? c1.t : dur) - c0.t)));
+      chGoal = Math.round(Math.min(max, Math.max(0, card.offsetLeft + frac * step - (clientX - sr.left) / z)));
+      if (!motionOn()) { strip.scrollLeft = chGoal; return; }
+      if (!chRaf) chRaf = requestAnimationFrame(chGlide);
+    };
+    strip.addEventListener("pointermove", (e) => { if (e.pointerType === "touch") return; chs.hover = true; pb.chSync(e.clientX); }, { passive: true });
+    line.addEventListener("pointerleave", () => { if (!strip.matches(":hover")) chs.hover = false; });
+    strip.addEventListener("wheel", (e) => { e.stopPropagation(); if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.preventDefault(); }, { passive: false }); // (the pointer's place scrolls it now; the wheel only doesn't reach the page)
     pb.strip = strip;
     box.append(zone, strip, line, L, R);
     Object.assign(pb, { el: box, line, fill, buf, handle, tip, tipT, tipC, im, playB, muteB, volF, timeA, timeB, qB });
@@ -5176,7 +5517,7 @@
       if (pb.sb && dur > 0) { const fr = sbFrame(pb.sb, Math.min(dur - 1, c.t + 2), dur), k = 176 / pb.sb.w; im.style.backgroundImage = `url("${fr.url}")`; im.style.backgroundSize = `${pb.sb.cols * pb.sb.w * k}px ${pb.sb.rows * pb.sb.h * k}px`; im.style.backgroundPosition = `-${fr.x * k}px -${fr.y * k}px`; }
       im.append(el("span", "cht", fmtT(c.t)));
       b.append(im, el("span", "chn", c.title));
-      b.addEventListener("click", (e) => { e.stopPropagation(); cmd({ cmd: "seekto", start: c.t, done: true }); cmd({ cmd: "play" }); });
+      b.addEventListener("click", (e) => { e.stopPropagation(); pb.quietAt = Date.now(); cmd({ cmd: "seekto", start: c.t, done: true }); cmd({ cmd: "play" }); });
       b.dataset.i = String(i);
       return b;
     }));
@@ -5186,7 +5527,7 @@
     const k = chapterIndex(t); if (k === chs.cur) return;
     const first = chs.cur < 0; chs.cur = k;
     for (const n of pb.strip.children) n.classList.toggle("on", Number(n.dataset.i) === k);
-    const n = pb.strip.children[k]; if (n) pb.strip.scrollTo({ left: Math.max(0, n.offsetLeft - (pb.strip.clientWidth - n.offsetWidth) / 2), behavior: first || !motionOn() ? "auto" : "smooth" });
+    const n = pb.strip.children[k]; if (n && !chs.hover) pb.strip.scrollTo({ left: Math.max(0, n.offsetLeft - (pb.strip.clientWidth - n.offsetWidth) / 2), behavior: first || !motionOn() ? "auto" : "smooth" });
   };
   const showChapters = (on) => {
     if (!pb.el) return;
@@ -5220,13 +5561,13 @@
     pbSync(e.type === "seeked" || e.type === "loadedmetadata" || e.type === "emptied");
     pbRun();
     // you paused or played it (not a video starting, ending, or a jump in it): the mark in the middle
-    if ((e.type === "pause" || e.type === "play") && !e.target.seeking && !e.target.ended && e.target.currentTime > 0.6 && e.target.readyState >= 2 && Date.now() - (state.loadAt || 0) > 2500 && !document.hidden && !ui.root.classList.contains("adon")) ppMark(e.type === "pause");
+    if ((e.type === "pause" || e.type === "play") && Date.now() - (pb.quietAt || 0) > 1500 && !e.target.seeking && !e.target.ended && e.target.currentTime > 0.6 && e.target.readyState >= 2 && Date.now() - (state.loadAt || 0) > 2500 && !document.hidden && !ui.root.classList.contains("adon")) ppMark(e.type === "pause");
   };
   // While it plays and the bar is in view, the line and its head move every frame (smooth, not in quarter-second steps).
   // Nothing runs while the bar is hidden or the video is paused.
   let pbRaf = 0;
   const pbRun = () => {
-    if (pbRaf) return;
+    if (pbRaf || ecoOn()) return; // (battery saver: the line moves with the video's own time updates, a few times a second)
     const tick = () => {
       pbRaf = 0;
       const v = vidEl();
@@ -5236,11 +5577,15 @@
       const dur = Number.isFinite(v.duration) ? v.duration : 0, t = v.currentTime || 0;
       const key = (dur > 0 ? Math.round((t / dur) * (pb.w || 0) * 2) : 0) + ":" + Math.floor(t) + ":" + dur;
       if (pb.drag || key !== pb.drawn) { pb.drawn = key; pbSync(); }
-      pbRaf = requestAnimationFrame(tick);
+      // (while you drag: every frame; otherwise about 30 times a second, which is smooth for a line that moves a pixel at
+      // a time, and a quarter of the wake-ups on a 120 Hz screen)
+      if (pb.drag) pbRaf = requestAnimationFrame(tick); else pbRaf = setTimeout(() => { pbRaf = requestAnimationFrame(tick); }, 30);
     };
     pbRaf = requestAnimationFrame(tick);
   };
   for (const t of ["timeupdate", "play", "pause", "volumechange", "progress", "durationchange", "seeked", "loadedmetadata", "emptied"]) document.addEventListener(t, onMedia, true);
+  // (a jump in the video: YouTube's player may pause and play again around it, which isn't you pausing)
+  for (const t of ["seeking", "seeked", "waiting"]) document.addEventListener(t, (e) => { if (e.target && e.target.tagName === "VIDEO") pb.quietAt = Date.now(); }, true);
   // Times in a description ("12:34"): click one and the video goes there.
   const TS_ANY = /(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?!\d)/g;
   const descInto = (node, text, vid) => {
@@ -5253,7 +5598,7 @@
       const t = (+(m[1] || 0)) * 3600 + (+m[2]) * 60 + (+m[3]);
       if (m.index > at) out.push(document.createTextNode(text.slice(at, m.index)));
       const b = el("button", "dts", m[0]); b.type = "button"; b.title = `Go to ${m[0]}`;
-      b.addEventListener("click", (e) => { e.stopPropagation(); const c = current(); if (c && c.id === vid) { cmd({ cmd: "seekto", start: t, done: true }); cmd({ cmd: "play" }); } });
+      b.addEventListener("click", (e) => { e.stopPropagation(); const c = current(); if (c && c.id === vid) { pb.quietAt = Date.now(); cmd({ cmd: "seekto", start: t, done: true }); cmd({ cmd: "play" }); } });
       out.push(b); at = m.index + m[0].length;
       if (out.length > 600) break;
     }
@@ -5937,7 +6282,8 @@
     row.replaceChildren(plus, ...src.map((b) => {
       const c = b.cloneNode(true); c._id = b._id; c.classList.remove("tdrag"); c.removeAttribute("title"); c.title = b.title;
       c.setAttribute("aria-selected", String(b._id === grid.tab));
-      c.addEventListener("click", (e) => { e.stopPropagation(); if (e.target.closest && e.target.closest(".tx") && b._close) { b._close(); return; } selectGridTab(b._id); });
+      c.addEventListener("click", (e) => { e.stopPropagation(); if (e.target.closest && e.target.closest(".tx") && b._close) { b._close(); return; } if (e.detail > 1) return; selectGridTab(b._id); });
+      c.addEventListener("dblclick", (e) => { if (e.target.closest && e.target.closest(".tx")) return; e.preventDefault(); e.stopPropagation(); if (grid.tab !== b._id) selectGridTab(b._id); playFirstInGrid(b._id); }); // (its first video plays)
       c.addEventListener("auxclick", (e) => { if (e.button === 1 && cfg.tv.tabMiddleClose && b._close) { e.preventDefault(); b._close(); } });
       return c;
     }));
@@ -5947,9 +6293,12 @@
   const selectGridTab = (id) => {
     if (!ui || !ui.vgrid || id === grid.tab) return;
     grid.mems.set(grid.tab, ui.vgrid.scrollTop);
+    const dir = Math.sign(tabOrder(id) - tabOrder(grid.tab));
     grid.tab = id; grid.fills = 0; grid.capTab = "";
     lastListTab = id; // (the list panel opens on it next time)
-    grid.animAll = true; drawGrid(); syncGridTabs();
+    const slide = !!dir && motionOn() && !ecoOn();
+    grid.animAll = !slide; grid.noEnter = slide; drawGrid(); grid.noEnter = false; syncGridTabs(); // (sliding in as one, the tiles don't each come in too)
+    if (slide) slideIn(ui.vgrid.querySelector(".vgl"), dir);
     ui.vgrid.scrollTop = grid.mems.get(id) || 0;
   };
   const gridOpen = () => !!(ui && ui.vgrid && !ui.vgrid.hidden && !ui.vgrid.classList.contains("peek") && !grid.closing);
@@ -5960,7 +6309,8 @@
     if (tab.startsWith("x:")) { const x = xtabOf(tab); return x ? x.query : "Topic"; }
     const c = chanById(tab.slice(4)); return c ? c.name : "Up next";
   };
-  const tileLook = (v) => [v.id, v.title || "", v.tw ? (v.off ? "off" : v.viewers ? "eye" : "live") : v.len || "", v.tw ? [v.thumb, v.channel, v.game].join("|") : [whoOf(v), v.age].join("|"), v.tw ? 0 : Math.round(progressOf(v))].join("\u0001");
+  // (only what changes the picture rebuilds a tile; title, who, age, length and progress are simply updated on it)
+  const tileLook = (v) => [v.id, v.tw ? [v.off ? "off" : v.viewers ? "eye" : "live", v.thumb].join("|") : ""].join("\u0001");
   const gridTile = (v, kind, c) => {
     const a = el("div", "vgt"); a.tabIndex = 0; a.dataset.id = v.id; a.setAttribute("role", "button");
     if (v.off) a.classList.add("voff"); // (a streamer who's offline: greyed out, as in the list)
@@ -5985,7 +6335,8 @@
     a.addEventListener("mouseenter", () => { grid.hover = a; });
     a.addEventListener("mouseleave", () => { if (grid.hover === a) grid.hover = null; });
     const meta = v.tw ? [v.channel, v.game].filter(Boolean).join(" · ") : [whoOf(v), v.age].filter(Boolean).join(" · ");
-    a.append(pic, el("div", "vgtt", v.title || ""), el("div", "vgm", meta));
+    const mm0 = el("div", "vgm"); vgmFill(mm0, v);
+    a.append(pic, el("div", "vgtt", v.title || ""), mm0);
     const go = () => { if (wrap.classList.contains("gone") || Math.abs(wrap.scrollLeft - (wrap._R || 0)) > 3) return; growFrom(a, a._api ? a._api.v : v); closeGrid(); try { const act = a._api; if (act && act.open) act.open(); } catch (err) { logErr("grid", err); } };
     a.addEventListener("click", go);
     a.addEventListener("pointerdown", (e) => gridDrag(a, e));
@@ -5997,10 +6348,63 @@
       const api2 = { v: v2, kind, c, wrap, row: sl, tile: a, ...actionsFor(kind, v2, c) };
       if (v2.tw) api2.canAdd = () => false;
       rowApi.set(wrap, api2); a._api = api2;
+      const tt = a.querySelector(".vgtt"), mm = a.querySelector(".vgm"), meta2 = v2.tw ? [v2.channel, v2.game].filter(Boolean).join(" · ") : [whoOf(v2), v2.age].filter(Boolean).join(" · ");
+      if (tt && tt.textContent !== (v2.title || "")) tt.textContent = v2.title || "";
+      if (mm && mm._sig !== meta2 + (v2.vf ? "|vf" : "")) vgmFill(mm, v2);
+      if (!v2.tw) {
+        let d = sl.querySelector(".vgd"); if (v2.len) { if (!d) { d = el("span", "vgd"); sl.append(d); } if (d.textContent !== v2.len) d.textContent = v2.len; } else if (d) d.remove();
+        if (!a.classList.contains("vnow")) { const pr2 = progressOf(v2); let b = sl.querySelector(".vgpg"); if (pr2 > 0) { if (!b) { b = el("span", "vgpg"); sl.append(b); } b.style.width = Math.min(100, pr2) + "%"; } else if (b) b.remove(); }
+      }
       const eye = sl.querySelector(".vgeye");
       if (eye && v2.viewers) { eye.title = `${v2.viewers.toLocaleString()} watching`; if (eye.lastChild && eye.lastChild.nodeType === 3) eye.lastChild.nodeValue = Intl.NumberFormat(undefined, { notation: "compact" }).format(v2.viewers); }
     };
     return a;
+  };
+  // Arrow keys in the ∨ menu: move between the videos (Enter plays, A / D as on a hovered one)
+  const gridArrow = (key) => {
+    if (!ui || !ui.vgrid || !gridOpen()) return false;
+    const tiles = [...ui.vgrid.querySelectorAll(".vgt")].filter((t) => !t._leaving && t.offsetParent !== null);
+    if (!tiles.length) return false;
+    const foc = ui.root.getRootNode().activeElement;
+    const cur = tiles.includes(foc) ? foc : tiles.includes(grid.hover) ? grid.hover : tiles.find((t) => t.classList.contains("vnow")) || null;
+    let next = null;
+    if (!cur) next = tiles[0];
+    else if (key === "ArrowLeft" || key === "ArrowRight") next = tiles[tiles.indexOf(cur) + (key === "ArrowRight" ? 1 : -1)] || null;
+    else {
+      const down = key === "ArrowDown", r0 = cur.getBoundingClientRect(), cx = r0.left + r0.width / 2;
+      let best = null, bd = Infinity, bx = Infinity;
+      for (const t of tiles) {
+        const r = t.getBoundingClientRect(); if (down ? r.top <= r0.top + 5 : r.top >= r0.top - 5) continue;
+        const dy = Math.abs(r.top - r0.top), dx = Math.abs(r.left + r.width / 2 - cx);
+        if (dy < bd - 5 || (Math.abs(dy - bd) <= 5 && dx < bx)) { best = t; bd = dy; bx = dx; }
+      }
+      next = best;
+    }
+    if (!next) return true; // (at the edge: stays put, and the video doesn't seek)
+    next.focus({ preventScroll: true }); grid.hover = next;
+    next.scrollIntoView({ block: "nearest", inline: "nearest", behavior: motionOn() ? "smooth" : "auto" });
+    return true;
+  };
+  // a tile's line under the title: who (with the verified check) · when
+  const vgmFill = (mm, v) => {
+    const who = v.tw ? [v.channel, v.game].filter(Boolean).join(" · ") : whoOf(v), rest = v.tw ? "" : v.age || "";
+    mm._sig = (v.tw ? who : [who, rest].filter(Boolean).join(" · ")) + (v.vf ? "|vf" : "");
+    const kids = [];
+    if (who) { kids.push(document.createTextNode(who)); if (v.vf && !v.tw) kids.push(vfMark()); }
+    if (rest) kids.push(document.createTextNode((who ? " · " : "") + rest));
+    mm.replaceChildren(...kids);
+  };
+  const gridPage = (dir) => {
+    if (!ui || !ui.vgrid || !gridOpen()) return false;
+    const tiles = [...ui.vgrid.querySelectorAll(".vgt")].filter((t) => !t._leaving && t.offsetParent !== null); if (!tiles.length) return false;
+    const foc = ui.root.getRootNode().activeElement, cur = tiles.includes(foc) ? foc : tiles.includes(grid.hover) ? grid.hover : tiles.find((t) => t.classList.contains("vnow")) || tiles[0];
+    const r0 = cur.getBoundingClientRect(), cx = r0.left + r0.width / 2, want = r0.top + dir * ui.vgrid.clientHeight * 0.85;
+    let best = null, bd = Infinity;
+    for (const t of tiles) { const r = t.getBoundingClientRect(); if (dir > 0 ? r.top <= r0.top + 5 : r.top >= r0.top - 5) continue; const d = Math.abs(r.top - want) + Math.abs(r.left + r.width / 2 - cx) * 0.3; if (d < bd) { bd = d; best = t; } }
+    if (!best) { ui.vgrid.scrollBy({ top: dir * ui.vgrid.clientHeight * 0.85, behavior: motionOn() ? "smooth" : "auto" }); return true; }
+    best.focus({ preventScroll: true }); grid.hover = best;
+    best.scrollIntoView({ block: "nearest", behavior: motionOn() ? "smooth" : "auto" });
+    return true;
   };
   const shakeTile = (a) => { if (a._api) rowMark(a._api, "no"); };
   // Drag a tile to another place (mouse): the list's order changes with it, exactly as dragging a row in the list does.
@@ -6009,6 +6413,20 @@
     if (e.button !== 0 || e.pointerType === "touch" || dragging || !api || !api.drop || a.classList.contains("vnow") || a.classList.contains("voff") || a.classList.contains("vdone")) return;
     const x0 = e.clientX, y0 = e.clientY, z = (cfg ? cfg.tv.uiScale : 100) / 100;
     let on = false, ghost = null, lx = x0, ly = y0, raf = 0, target = null, after = false;
+    // the others make room as you move: each tile keeps its place on the grid ("slots", measured once), and the ones
+    // between where it was and where it would go slide one slot over. Where it goes is read from those fixed slots, so
+    // nothing chases the pointer back and forth.
+    let sibs = null, slots = null, sc0 = 0, shown = -2;
+    const makeRoom = () => {
+      if (!sibs) { sibs = [...a.parentNode.children].filter((n) => n.classList && n.classList.contains("vgt")); slots = sibs.map((n) => n.getBoundingClientRect()); sc0 = ui.vgrid.scrollTop; grid.dragT = sibs; }
+      const i = sibs.indexOf(a), dy0 = (ui.vgrid.scrollTop - sc0) * z;
+      let q = slots.findIndex((r) => lx >= r.left - 8 && lx <= r.right + 8 && ly + dy0 >= r.top - 8 && ly + dy0 <= r.bottom + 8);
+      if (q >= 0 && (sibs[q].classList.contains("vdone") || sibs[q].classList.contains("vnow") || sibs[q].classList.contains("voff"))) q = -1; // (not before what's playing, not among what's watched)
+      target = q >= 0 && q !== i ? sibs[q] : null; after = q > i;
+      const at = target ? q : i; if (at === shown) return; shown = at;
+      const order = sibs.slice(); order.splice(i, 1); order.splice(at, 0, a);
+      order.forEach((n, k) => { const o = slots[sibs.indexOf(n)], to = slots[k], dx = (to.left - o.left) / z, dy = (to.top - o.top) / z; n.style.transform = dx || dy ? `translate(${dx.toFixed(1)}px,${dy.toFixed(1)}px)` : ""; });
+    };
     const marks = () => { if (ui && ui.vgrid) for (const n of ui.vgrid.querySelectorAll(".vdrop-b,.vdrop-a")) n.classList.remove("vdrop-b", "vdrop-a"); };
     const frame = () => {
       raf = 0;
@@ -6018,12 +6436,7 @@
       if (ly < b.top + edge) auto = -Math.ceil((b.top + edge - ly) * 0.3); else if (ly > b.bottom - edge) auto = Math.ceil((ly - (b.bottom - edge)) * 0.3);
       if (auto) ui.vgrid.scrollTop += auto;
       ghost.style.transform = `translate3d(${((lx - x0) / z).toFixed(1)}px,${((ly - y0) / z).toFixed(1)}px,0) scale(1.04)`;
-      const n = ui.root.getRootNode().elementFromPoint(lx, ly), over = n && n.closest ? n.closest(".vgt") : null;
-      marks(); target = null;
-      if (over && over !== a && over._api && over._api.drop && over.parentNode === a.parentNode && !over.classList.contains("vdone")) {
-        const r = over.getBoundingClientRect(); after = over.classList.contains("vnow") || lx > r.left + r.width / 2; // (nothing goes before what's playing)
-        target = over; over.classList.add(after ? "vdrop-a" : "vdrop-b");
-      }
+      makeRoom();
       if (auto) raf = requestAnimationFrame(frame);
     };
     const move = (ev) => {
@@ -6049,6 +6462,7 @@
       a.classList.remove("vslot"); marks(); try { a.blur(); } catch {}
       if (ghost) ghost.remove();
       if (target && target._api && target._api.drop) { try { target._api.drop(api.v.id, after); } catch (err) { logErr("griddrag", err); } if (gridShown()) drawGrid(); }
+      if (grid.dragT) { for (const n of grid.dragT) n.style.transform = ""; grid.dragT = null; } // (nothing moved: they slide back)
     };
     window.addEventListener("pointermove", move, true); window.addEventListener("pointerup", up, true); window.addEventListener("pointercancel", up, true);
   };
@@ -6080,9 +6494,9 @@
     for (const v of items) {
       let t = grid.tiles.get(v.id);
       if (t && t._v !== v && !t._sw.classList.contains("gone") && !t._leaving && t._kind === L.kind && t._look === tileLook(v)) { t._re(v); t._v = v; }
-      const made = !t || t._v !== v || t._sw.classList.contains("gone");
-      if (made) { t = gridTile(v, L.kind, L.c); t._v = v; t._kind = L.kind; grid.tiles.set(v.id, t); }
-      if ((made || all) && motionOn() && !state.quiet && !t._leaving) comeIn.add(t); // (comes in: see below, once everything is in place)
+      const made = !t || t._v !== v || t._sw.classList.contains("gone") || t._kind !== L.kind || t._c !== L.c; // (from another tab's list: its own actions, so dragging and swiping act on this list)
+      if (made) { t = gridTile(v, L.kind, L.c); t._v = v; t._kind = L.kind; t._c = L.c; grid.tiles.set(v.id, t); }
+      if ((made || all) && motionOn() && !state.quiet && !t._leaving && !grid.noEnter) comeIn.add(t); // (comes in: see below, once everything is in place)
       const i = qi && qi.has(v.id) ? qi.get(v.id) : -1, now = !!(cur && cur.id === v.id && (L.kind === "live" || L.kind === "hist"));
       t.classList.toggle("vnow", now);
       t.classList.toggle("vdone", L.kind === "live" && !now && !v.tw && (sortOff() ? !!v.w : i >= 0 && i < state.pos));
@@ -6109,6 +6523,7 @@
     // tile is put back where it was afterwards. That's what showed a tile in the "remove" state after Play next)
     const keepX = reorder ? new Map(old.map((t) => [t, t._sw ? t._sw.scrollLeft : 0])) : null;
     if (reorder) list.replaceChildren(...onT, ...(offT.length ? [offBox] : []), end);
+    if (reorder && grid.dragT) { for (const n of grid.dragT) { n.style.transition = "none"; n.style.transform = ""; } const ts = grid.dragT; grid.dragT = null; requestAnimationFrame(() => { for (const n of ts) n.style.transition = ""; }); }
     else if (list.lastChild && list.lastChild.className === "vgend") list.lastChild.textContent = end.textContent;
     const wantIds = new Set(want.map((t) => t.dataset.id));
     for (const id of [...grid.tiles.keys()]) if (!wantIds.has(id)) grid.tiles.delete(id);
@@ -6368,12 +6783,13 @@
   const gridBox = () => {
     if (ui.vgrid) return ui.vgrid;
     const box = el("div", "vgrid"); box.hidden = true; box.setAttribute("role", "dialog"); box.setAttribute("aria-label", "Videos");
-    let vsT = 0;
-    box.addEventListener("scroll", () => { gridNearEnd(); box.classList.add("vscroll"); clearTimeout(vsT); vsT = setTimeout(() => box.classList.remove("vscroll"), 160); }, { passive: true }); // (Load more: when I near the end)
-    // its bar, always at the very top: the tabs (and +) in the middle, refresh and ∧ on the right
+    let vsAt = 0;
+    box.addEventListener("scroll", () => { gridNearEnd(); vsAt = performance.now(); box.classList.add("vscroll"); }, { passive: true });
+    // (the tile under the pointer lights up again only once you move the mouse after scrolling has stopped: a resting
+    // trackpad's tiny scrolls no longer switch the highlight off and on, which is what made tiles pulse)
+    box.addEventListener("pointermove", (e) => { if (box.classList.contains("vscroll") && performance.now() - vsAt > 140 && (Math.abs(e.movementX) + Math.abs(e.movementY)) > 1) box.classList.remove("vscroll"); }, { passive: true }); // (Load more: when I near the end)
+    // its bar, always at the very top: the tabs (and +) in the middle, refresh on the right
     const bar = el("div", "vgbar"), acts = el("div", "vgact");
-    const x = el("button", "vgx"); x.type = "button"; x.title = "Close (V)"; x.setAttribute("aria-label", "Close"); x.append(icon("chevron")); x.firstChild.style.transform = "rotate(180deg)";
-    x.addEventListener("click", (e) => { e.stopPropagation(); closeGrid(); });
     const rf = el("button", "vgx vgref"); rf.type = "button"; rf.title = "Refresh this list"; rf.setAttribute("aria-label", "Refresh this list"); rf.append(icon("refresh"));
     rf.addEventListener("click", async (e) => {
       e.stopPropagation(); if (rf.classList.contains("spin")) return;
@@ -6381,7 +6797,7 @@
       try { await refreshTab(grid.tab); } catch {} finally { busy(-1); rf.classList.remove("spin"); }
       if (ui && ui.vgrid) { ui.vgrid.scrollTop = 0; drawGrid(); }
     });
-    acts.append(rf, x);
+    acts.append(rf); // (no ∧ up here: V, Escape, the top edge or pulling down close it)
     const tabs = el("div", "vgtabs"); tabs.setAttribute("role", "tablist");
     bar.append(tabs, acts);
     box.append(bar, el("div", "vgl"));
@@ -6444,10 +6860,11 @@
     // one at a time: the ∨ menu closes the list panel and the overview
     if (state.panel) showPanel("");
     if (ui.root.classList.contains("show-guide")) showGuide(false);
-    const box = gridBox();
+    const box = gridBox(); clearTimeout(grid.dropT);
     grid.tab = gridTab(); grid.at = performance.now();
+    const wasShut = box.hidden;
     box.hidden = false; if (ui.vgbg) ui.vgbg.hidden = false; ui.root.classList.add("vgon");
-    grid.animAll = true; drawGrid(); syncGridTabs();
+    grid.animAll = !wasShut; grid.noEnter = wasShut; drawGrid(); grid.noEnter = false; syncGridTabs(); // (opening: the grid slides in as one; its tiles don't each come in on top of that)
     const mem = grid.mems.get(grid.tab) || 0; // (opened again on the same list: where you left it)
     box.scrollTop = mem; grid.restored = mem > 0;
     return box;
@@ -6466,7 +6883,9 @@
     const box = showGridBox(); box.classList.remove("peek"); grid.dryTab = ""; grid.capTab = ""; grid.fills = 0;
     gput(gH()); gTween(0, snapMs(), settleOpen);
   };
-  const hideGridBox = () => { if (!ui || !ui.vgrid) return; gStop(); gHc = 0; zoneOff(); if (gOpenNow) grid.mems.set(grid.tab, ui.vgrid.scrollTop); ui.vgrid.hidden = true; if (ui.vgbg) ui.vgbg.hidden = true; if (ui.vgup) ui.vgup.classList.remove("on"); ui.vgrid.classList.remove("peek"); gput(0); ui.root.classList.remove("vgon"); grid.closing = false; gOpenNow = false; gClose.reset(); gMore.reset(); wake(); };
+  const hideGridBox = () => { if (!ui || !ui.vgrid) return; gStop(); gHc = 0; zoneOff(); if (gOpenNow) grid.mems.set(grid.tab, ui.vgrid.scrollTop); ui.vgrid.hidden = true; if (ui.vgbg) ui.vgbg.hidden = true; if (ui.vgup) ui.vgup.classList.remove("on"); ui.vgrid.classList.remove("peek"); gput(0); ui.root.classList.remove("vgon"); grid.closing = false; gOpenNow = false; gClose.reset(); gMore.reset(); wake();
+    // closed for a while: its tiles (and their pictures) are let go; opening it again draws them fresh, in a blink
+    clearTimeout(grid.dropT); grid.dropT = setTimeout(() => { if (!ui || !ui.vgrid || !ui.vgrid.hidden || gridOpen()) return; const l = ui.vgrid.querySelector(".vgl"); if (l) l.replaceChildren(); grid.tiles.clear(); grid.hover = null; }, 15 * 60000); };
   const closeGrid = () => {
     if (!gridOpen()) return false;
     grid.closing = true;
@@ -6487,7 +6906,7 @@
   // a scroll down over the video itself (not over YTV's list or bars) pulls it up, in and out of full screen
   // (in full screen YouTube's own grid used to open this way: YTV's has the list you're on)
   const overVideo = (path) => {
-    if (!ui || !onWatchTv() || ui.root.classList.contains("show-guide") || ui.root.classList.contains("show-start")) return false;
+    if (!ui || (!onWatchTv() && !ui.root.classList.contains("on-twitch")) || ui.root.classList.contains("show-guide") || ui.root.classList.contains("show-start")) return false;
     if (path && path.some((n) => n.classList && (n.classList.contains("panel") || n.classList.contains("chs") || n.classList.contains("guide") || n.classList.contains("explore") || n.classList.contains("pop") || n.classList.contains("setwrap") || n.classList.contains("twchatov") || n.classList.contains("top") || n.classList.contains("bar") || n.classList.contains("ytp-chrome-bottom") || n.classList.contains("vgrid")))) return false;
     return !path || path.some((n) => n.id === "movie_player" || n === ui.host);
   };
@@ -6737,7 +7156,7 @@
     };
     const items = [];
     if (!isCur && api) items.push(item("play", "Play now", () => api.open()));
-    if (!isCur && canPlayNext(v)) items.push(item("fwd", "Play next", () => { playNext(v); toast("Plays next"); }));
+    if (!isCur && canPlayNext(v)) items.push(item("fwd", "Play next", () => { playNext(v); if (!current().tw) toast("Plays next"); }));
     if (isCur) items.push(item("fwd", "Next video", () => nextVideo()));
     if (api ? can(api, "add") : !inFeed(v.id)) items.push(item("plus", `Add to ${nameOf(FEED_ID)}`, () => (api ? fire(api, "add") : (addToFeed(v), toast(`Added to ${nameOf(FEED_ID)}`)))));
     items.push(item("clock", inWl(v) ? "Take off Watch Later" : "Save to Watch Later", () => toggleWl(v, el("button"))));
@@ -6847,7 +7266,8 @@
   };
   const emoteImg = (kind, id, name) => {
     if (!EMOTE_OK.test(id) || !EMOTE_URL[kind]) return document.createTextNode(name);
-    const i = el("img", "emo"); i.alt = name; i.title = name; i.decoding = "async"; i.loading = "lazy";
+    const i = el("img", "emo"); i.alt = name; i.title = name; i.decoding = "async"; // (not lazy: in a box that only shows its last lines, lazy pictures arrived late and shifted the text)
+    i.addEventListener("load", () => i.classList.add("ok"), { once: true });
     i.addEventListener("error", () => i.replaceWith(el("span", "emoalt", name))); // a picture that doesn't load: its name
     const url = EMOTE_URL[kind](id); i.src = url;
     return i;
@@ -6916,7 +7336,9 @@
       chat.lines.replaceChildren(...[...chat.lines.children].filter((n) => n.classList.contains("cstat")));
       if (chat.history.length) applyBatch(chat.lines, chat.history.slice(-60), b ? 0 : Number(c.life) || 0, b ? 120 : Number(c.max) || 14);
     }
+    const appear = chat.box.hidden && !hide;
     chat.box.hidden = hide;
+    if (appear) chatFade(chat.box, true);
     return chat.box;
   };
   const chatDrag = (handle, mode) => handle.addEventListener("pointerdown", (e) => {
@@ -6960,9 +7382,16 @@
       if (m.text) add.push(m);
     }
     if (!add.length) return;
-    const frag = document.createDocumentFragment(), still = add.length > 12;
-    for (const m of add.slice(-max)) { const l = chatLine(m, life); if (still) l.classList.add("still"); frag.append(l); }
+    const frag = document.createDocumentFragment(), still = add.length > 12, made = [];
+    for (const m of add.slice(-max)) { const l = chatLine(m, life); if (still) l.classList.add("still"); frag.append(l); made.push(l); }
+    const slide = !still && motionOn() && !ecoOn() && box.classList.contains("lines") && !box.closest("[hidden]");
     box.append(frag);
+    if (slide) { // (one measurement for the whole batch; "add" lets quick messages stack into one smooth move)
+      const gap = parseFloat(getComputedStyle(box).rowGap) || 0; let dy = 0;
+      for (const l of made) dy += l.offsetHeight + gap;
+      const kids = box.children, n = kids.length - made.length;
+      if (dy > 0 && dy < 600) for (let k = Math.max(0, n - 30); k < n; k++) kids[k].animate([{ transform: `translateY(${dy}px)` }, { transform: "translateY(0)" }], { duration: 170, easing: "cubic-bezier(.2,.8,.2,1)", composite: "add" });
+    }
     let extra = box.childElementCount - max - (box.querySelector(":scope > .cstat") ? 1 : 0);
     while (extra-- > 0) { const f = box.firstElementChild; if (!f) break; if (f.classList.contains("cstat")) { const n2 = f.nextElementSibling; if (!n2) break; n2.remove(); } else f.remove(); }
   };
@@ -7011,12 +7440,38 @@
     if (msg.t === "emotes" && msg.map && typeof msg.map === "object") {
       chat.emotes = new Map(Object.entries(msg.map).filter(([k, v]) => k.length <= 60 && Array.isArray(v) && EMOTE_URL[v[0]] && EMOTE_OK.test(v[1])));
     } else if (msg.t === "msgs" && Array.isArray(msg.list) && chat.login) {
+      if (msg.recent) msg.list = recentOfThisStream(msg.list);
       for (const m of msg.list) if (m && typeof m === "object") chat.pending.push({ id: String(m.id || ""), user: String(m.user || ""), name: String(m.name || ""), color: String(m.color || ""),
-        emotes: String(m.emotes || ""), text: String(m.text || ""), me: !!m.me, del: m.del ? String(m.del) : "", clearUser: m.clearUser ? String(m.clearUser) : "" });
+        emotes: String(m.emotes || ""), text: String(m.text || ""), me: !!m.me, ts: Number(m.ts) || 0, del: m.del ? String(m.del) : "", clearUser: m.clearUser ? String(m.clearUser) : "" });
       if (chat.pending.length > 300) chat.pending.splice(0, chat.pending.length - 300);
       if (!chat.got && msg.list.length) { chat.got = msg.list.length; chatStatus(""); const pc = panelChat(), ps = pc && pc.querySelector(".cstat"); if (ps) ps.hidden = true; } else chat.got += msg.list.length;
       if (!chat.raf) chat.raf = requestAnimationFrame(drawChat);
     }
+  };
+  // What was said before you tuned in: only this stream's. Going back from the newest, it stops at a long quiet spell
+  // (the streamer was offline) or well before this stream started. A short drop (the streamer's connection went and came
+  // back, which starts a new stream on Twitch) keeps its chat: people keep talking through it, so there's no long gap.
+  const recentOfThisStream = (list) => {
+    const v = current(), since = v && v.tw && Number(v.since) || 0, out = []; let last = 0;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i], ts = m && Number(m.ts) || 0;
+      if (ts) {
+        if (since) { // in this stream: all of it. Before it: the last minutes, or further back while the chat ran on without a
+          // break (a drop and a restart, which Twitch counts as a new stream), but not past a quiet spell
+          if (ts < since - 10 * 60000 && !(last && last - ts <= 5 * 60000 && ts >= since - 3 * 3600000)) break;
+        } else if (last ? last - ts > 20 * 60000 : Date.now() - ts > 30 * 60000) break; // (start unknown: up to a long quiet spell)
+        last = ts;
+      }
+      out.push(m);
+    }
+    return out.reverse();
+  };
+  // The stream ended: its chat clears (once it's still off a couple of minutes later, so a short drop doesn't wipe it)
+  const chatEnded = () => {
+    chat.history = []; chat.pending = [];
+    if (chat.lines) chat.lines.replaceChildren(...[...chat.lines.children].filter((n) => n.classList.contains("cstat")));
+    const pc = panelChat(); if (pc) for (const n of [...pc.querySelectorAll(".cm")]) n.remove();
+    chatStatus("The stream ended", true);
   };
   const stopChat = () => {
     if (chat.port) { try { chat.port.disconnect(); } catch {} }
@@ -7062,11 +7517,22 @@
     toast(c.where === "video" ? "Chat over the video (O shows and hides it)" : "Chat in the list panel (O shows and hides it)");
     await writeCfg();
   };
+  // the chat over the video comes and goes with a short fade and lift (no message: you see it happen)
+  const chatFade = (box, show, done) => {
+    for (const a of box.getAnimations()) if (a.id === "chatfade") a.cancel();
+    if (!motionOn()) { if (done) done(); return; }
+    const a = box.animate(show ? [{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "none" }] : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(10px)" }],
+      { duration: show ? 180 : 140, easing: show ? "cubic-bezier(.2,.8,.2,1)" : "cubic-bezier(.4,0,1,1)", fill: show ? "none" : "forwards" });
+    a.id = "chatfade"; if (done) a.onfinish = done;
+  };
   const toggleChat = async () => {
     const c = cfg.tv.twitch.chat; c.show = !c.show;
     const v = current();
-    if (c.show) startChat(v); else if (state.panel !== "comments") stopChat(); chatBox();
-    toast(c.show ? "Chat over the video: on" : "Chat over the video: off");
+    if (c.show) { const b0 = chat.box && chat.box.isConnected && !chat.box.hidden ? chat.box : null; startChat(v); chatBox(); if (b0 && b0 === chat.box) chatFade(b0, true); }
+    else {
+      const off = () => { if (cfg.tv.twitch.chat.show) return; if (state.panel !== "comments") stopChat(); chatBox(); };
+      if (chat.box && !chat.box.hidden) chatFade(chat.box, false, off); else off();
+    }
     await writeCfg();
   };
   // ---------------------------------------------------------------- tuning
@@ -7078,6 +7544,8 @@
   };
   const tune = async (i) => {
     let carry = state.carryNx; state.carryNx = null; // (your lined-up videos coming along: only for this switch)
+    const leaving0 = currentCol();
+    if (!carry && leaving0 && !leaving0.twitch && state.queue.length && current() && !current().tw) { const k = takeNx(""); if (k.length) carry = k; } // (switching channel: what you lined up comes with you)
     const cols = chans();
     if (!cols.length) return;
     const leaving = currentCol();
@@ -7093,8 +7561,11 @@
     if (leaving && leaving.feed) syncFeed();
     if (leaving && leaving.twitch) { delete state.mem[leaving.id]; browse.delete(leaving.id); } // who's live changes: Twitch is always looked up fresh
     else if (leaving && state.queue.length) { state.mem[leaving.id] = snapshot(); browse.delete(leaving.id); } // its tab shows the list you left
-    if (col.twitch) carry = null;
-    if (carry && carry.length && leaving && state.mem[leaving.id]) { const ids = new Set(carry.map((x) => x.id)), mm = state.mem[leaving.id]; mm.queue = mm.queue.filter((x, i) => i <= mm.pos || !ids.has(x.id)); }
+    if (bootNx && !col.twitch && !col.feed) { const b = bootNx; bootNx = null; const have = new Set((carry || []).map((x) => x.id)); carry = [...(carry || []), ...b.items.filter((x) => !have.has(x.id))]; } // (after a restart: what you'd lined up, on the first YouTube channel)
+    let moved = carry; // (what leaves the channel you're leaving, whichever way it goes)
+    if (col.twitch) { if (carry && carry.length) park(carry); carry = null; if (bootNx) { park(bootNx.items); bootNx = null; } } // (to a stream: it waits in Home)
+    else if (state.park && state.park.length) { const P = state.park.filter((x) => !played.has(x.id)); state.park = []; const have = new Set((carry || []).map((x) => x.id)); carry = [...(carry || []), ...P.filter((x) => !have.has(x.id))]; } // (back on YouTube: up next)
+    if (moved && moved.length && leaving && state.mem[leaving.id]) { const ids = new Set(moved.map((x) => x.id)), mm = state.mem[leaving.id]; mm.queue = mm.queue.filter((x, i) => i <= mm.pos || !ids.has(x.id)); }
     const follow = isListTab(state.panel) && (state.panel === playingTab() || state.panel === "src:" + col.id);
     let feedT = 0;
     if (col.feed) { // your Feed may have changed since: always start from it (where you were, if it's the same video)
@@ -7108,6 +7579,13 @@
     if (pendingFirst) { // a video of its own first: the rest of the list you left there (with what you put up next yourself) carries on after it
       const m0 = state.mem[col.id];
       if (m0 && !col.twitch && !col.feed && Date.now() - m0.at < MEM_MS && m0.queue.length > m0.pos && !(pendingLineup && pendingLineup.id === col.id)) pendingLineup = { id: col.id, items: m0.queue.slice(m0.pos) };
+      // the video you were watching on this channel stays in its list, right after the one you picked (if you'd watched
+      // it, it's there to pick again but doesn't play by itself)
+      const w0 = m0 && m0.queue[m0.pos];
+      if (w0 && !w0.tw && !col.twitch && w0.id !== pendingFirst.v.id) {
+        w0.keep = 1;
+        if (pendingLineup && pendingLineup.id === col.id) { const L = pendingLineup.items.filter((x) => x.id !== w0.id && x.id !== pendingFirst.v.id); pendingLineup.items = [w0, ...L]; }
+      }
       delete state.mem[col.id];
     }
     const m = state.mem[col.id];
@@ -7187,7 +7665,7 @@
     // (the first source started it alone; from a few further down the whole mix takes over, so it isn't one creator in a row)
     const keepTo = Math.min(state.queue.length, state.pos + 4);
     const head = state.queue.slice(0, keepTo), later = state.queue.slice(keepTo);
-    const pinned = later.map((x, k) => [k, x]).filter(([, x]) => x.nx || x.bk || x.f || x.rel);
+    const pinned = later.map((x, k) => [k, x]).filter(([, x]) => x.nx || x.bk || x.f || x.rel || x.keep);
     const fixed = new Set([...head, ...pinned.map(([, x]) => x)].map((v) => v.id));
     const pool = [...items, ...later].filter((v, i, a) => !fixed.has(v.id) && !played.has(v.id) && a.findIndex((y) => y.id === v.id) === i);
     if (!pool.length) return;
@@ -7221,10 +7699,14 @@
     b.scrollIntoView({ block: "nearest", inline: "nearest" });
     if (play) playFirstInTab(state.panel);
   };
+  // the stream you watched last (Twitch's tab plays that one first, when it's live)
+  const lastStreamId = () => { for (let i = ghist.list.length - 1; i >= 0; i--) { const v = ghist.list[i] && ghist.list[i].v; if (v && v.tw && !v.vod) return v.id; } const lp = lsGet(LAST_KEY, null); return lp && lp.v && lp.v.tw ? lp.v.id : ""; };
+  const isTwitchTab = (tab) => tab === "src:" + TWITCH_ID;
   const playFirstInGrid = async (tab) => {
     for (let k = 0; k < 40; k++) { // (its list may still be loading)
       if (!gridOpen() || grid.tab !== tab) return;
-      const t = [...ui.vgrid.querySelectorAll(".vgl > .vgt")].find((x) => !x.classList.contains("vdone") && x._api && !(x._api.v.off));
+      const all = [...ui.vgrid.querySelectorAll(".vgl > .vgt")], lastTw = isTwitchTab(tab) ? lastStreamId() : "";
+      const t = (lastTw && all.find((x) => x._api && x._api.v.id === lastTw && !x._api.v.off)) || all.find((x) => !x.classList.contains("vdone") && x._api && !(x._api.v.off));
       if (t) { closeGrid(); t._api.open(); return; }
       await new Promise((r) => setTimeout(r, 100));
     }
@@ -7232,7 +7714,8 @@
   const playFirstInTab = async (tab) => {
     for (let k = 0; k < 40; k++) { // its list may still be loading
       if (!ui || state.panel !== tab) return;
-      const w = [...ui.pbody.querySelectorAll(":scope > .lbox > .list > .sw:not(.gone)")].find((x) => !x.querySelector(".item.done") && !x.classList.contains("twoff"));
+      const rows = [...ui.pbody.querySelectorAll(":scope > .lbox > .list > .sw:not(.gone)")], lastTw = isTwitchTab(tab) ? lastStreamId() : "";
+      const w = (lastTw && rows.find((x) => x.dataset.id === lastTw && !x.classList.contains("twoff"))) || rows.find((x) => !x.querySelector(".item.done") && !x.classList.contains("twoff"));
       const api = w && rowApi.get(w);
       if (api) { api.open(); return; }
       await new Promise((r) => setTimeout(r, 100));
@@ -7242,6 +7725,14 @@
   // Full screen uses YouTube's own full-screen mode, so YouTube enters and leaves it cleanly (including
   // macOS Spaces swipes). The TV overlay moves into YouTube's full-screen view so it stays visible.
   const toggleFullscreen = () => {
+    // on a Twitch stream the whole page goes full screen: the stream stays where it is (moving it would load it again,
+    // with its sound levelling starting over)
+    if (ui && ui.root.classList.contains("on-twitch")) {
+      const html = document.documentElement;
+      if (document.fullscreenElement) { html.removeAttribute("data-ytv-fs"); document.exitFullscreen().catch(() => {}); }
+      else { html.setAttribute("data-ytv-fs", "1"); html.requestFullscreen().catch((err) => { html.removeAttribute("data-ytv-fs"); xlog("full screen refused: " + String(err && err.message || err).slice(0, 120)); }); } // (the mark tells YouTube's page, through YTV's bridge, to leave this full screen alone)
+      return;
+    }
     const b = document.querySelector("#movie_player .ytp-fullscreen-button");
     if (b) return b.click();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -7262,16 +7753,29 @@
     }, ms));
   };
   const onFullscreenChange = () => {
+    if (!document.fullscreenElement) document.documentElement.removeAttribute("data-ytv-fs"); // (left full screen, also with Esc)
     if (!ui) return;
     const fe = document.fullscreenElement;
     const target = fe && fe !== document.documentElement && fe.nodeType === 1 ? fe : document.documentElement;
-    if (ui.host.parentNode !== target) target.appendChild(ui.host); // keep the overlay inside the full-screen view
+    // keep the overlay inside the full-screen view (not while a Twitch stream is on and the page itself is full screen:
+    // moving the overlay would load the stream again)
+    if (ui.host.parentNode !== target && !(target === document.documentElement && ui.host.parentNode === document.documentElement)) target.appendChild(ui.host);
     if (menu && menu.parentNode !== target) target.appendChild(menu);
     repairPlayer();
     wake();
   };
   // back after a while (the lid was closed, another tab…): the player reports what it plays again, so YTV can follow it
   let hiddenAt = 0;
+  // macOS shows the pointer again after a three-finger swipe (another desktop, Mission Control) and Chrome doesn't hide it
+  // until it moves: switching between two invisible pointers makes Chrome set it again, so it really goes
+  const curNudge = () => {
+    if (!ui) return;
+    for (const ms of [0, 120, 400, 900, 1600]) setTimeout(curFlip, ms);
+  };
+  for (const t of ["focus", "pageshow", "resize"]) window.addEventListener(t, curNudge);
+  document.addEventListener("mouseover", (e) => { if (!e.relatedTarget) curNudge(); }, true); // (the pointer came back over the window)
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) curNudge(); });
+  document.addEventListener("fullscreenchange", curNudge);
   const onVisible = () => {
     if (!ui) return;
     if (document.visibilityState === "hidden") { hiddenAt = Date.now(); return; }
@@ -7357,6 +7861,13 @@
     if (e.key === "Escape" && dragCancel) { e.preventDefault(); e.stopImmediatePropagation(); dragCancel(); return; } // (a drag going on: only it stops)
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && String(e.key).toLowerCase() === "z") { e.preventDefault(); e.stopImmediatePropagation(); undoLast(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    // Shift + ↑/↓: a whole screen at a time (in the ∨ menu the selection jumps with it; in the list, it scrolls)
+    if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      const dir = e.key === "ArrowDown" ? 1 : -1;
+      if (gridOpen()) { if (gridPage(dir)) { e.preventDefault(); e.stopImmediatePropagation(); } return; }
+      if (ui && ui.pbody && ui.pbody.offsetParent !== null && ui.pbody.scrollHeight > ui.pbody.clientHeight) { e.preventDefault(); e.stopImmediatePropagation(); ui.pbody.scrollBy({ top: dir * ui.pbody.clientHeight * 0.85, behavior: motionOn() ? "smooth" : "auto" }); return; }
+    }
+    if (gridOpen() && !e.shiftKey && /^Arrow(Left|Right|Up|Down)$/.test(e.key)) { if (gridArrow(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); } return; }
     if (gridOpen() && (e.key === "Delete" || e.key === "Backspace" || ((e.code === "KeyA" || e.code === "KeyD") && !e.repeat))) { if (gridKey(e.code === "KeyA" ? "add" : "rm", e.shiftKey)) { e.preventDefault(); e.stopImmediatePropagation(); } return; } // the grid is open: its tile, never a row behind it
     if ((e.key === "Delete" || e.key === "Backspace") && deleteHovered()) { e.preventDefault(); e.stopImmediatePropagation(); return; }
     if ((e.code === "KeyA" || e.code === "KeyD") && !e.repeat && swipeHovered(e.code === "KeyA" ? "add" : "rm", e.shiftKey)) { e.preventDefault(); e.stopImmediatePropagation(); return; } // A / D: swipe the hovered row
@@ -7395,7 +7906,7 @@
       if (pb.forId !== v.id) pbMeta(v.id, state.desc[v.id] || "", "");
       if (d.t >= 5) warmNext();
       if (d.t >= 10 && !comments.has(v.id)) fetchComments(v);
-      if (!played.has(v.id) && (d.t >= WATCHED_SECONDS || (Number(d.d) > 0 && d.t / d.d >= WATCHED_FRACTION))) { countWatched(v.id); refreshList(); }
+      if (!played.has(v.id) && (Number(d.d) > 0 ? d.t / d.d >= WATCHED_FRACTION : d.t >= WATCHED_SECONDS)) { countWatched(v.id); refreshList(); }
       if (state.lastEvt !== "playing") { state.lastEvt = "playing"; ui.root.classList.remove("show-start"); ui.curtain.style.display = "none"; } // it's playing, whatever the overlay thought
       if (Number(d.d) > 0) saveProgress(v.id, (d.t / d.d) * 100);
       state.dur = Number(d.d) || 0;
@@ -7540,12 +8051,13 @@
     state.from = sess.from && sess.from.item && ID_RE.test(sess.from.item.id) ? { item: sess.from.item, t: Number(sess.from.t) || 0 } : null;
     state.queue = sess.queue.filter((v) => v && isItem(v.id) && !(currentCol() && currentCol().twitch && !v.tw)); // (the Twitch list only holds streams)
     state.pos = Math.min(Math.max(0, sess.pos | 0), Math.max(0, state.queue.length - 1));
-    { const col0 = currentCol(); if (col0) { const keep = state.queue[state.pos]; state.queue = state.queue.filter((v, i) => i <= state.pos || v.f || !isBlocked(col0, v)); state.pos = Math.max(0, state.queue.indexOf(keep)); } } // creators you hid since
+    { const col0 = currentCol(); if (col0) { const keep = state.queue[state.pos]; state.queue = state.queue.filter((v, i) => i <= state.pos || mineOf(v) || !isBlocked(col0, v)); state.pos = Math.max(0, state.queue.indexOf(keep)); } } // creators you hid since
     state.history = (Array.isArray(sess.history) ? sess.history : []).filter((n) => Number.isInteger(n) && n >= 0 && n < state.queue.length);
     state.mem = sess.mem && typeof sess.mem === "object" ? Object.fromEntries(Object.entries(sess.mem).filter(([k, m]) => /^[\w-]{1,24}$/.test(k) && m && Array.isArray(m.queue))
       .map(([k, m]) => [k, { ...m, queue: m.queue.filter((v) => v && isItem(v.id)) }])) : {};
     state.xtabs = (Array.isArray(sess.xtabs) ? sess.xtabs : []).filter((x) => x && /^[\w]{1,12}$/.test(x.id) && typeof x.query === "string" && Array.isArray(x.items))
       .slice(0, 6).map((x) => ({ id: x.id, query: x.query.slice(0, 80), by: typeof x.by === "string" ? x.by.slice(0, 80) : "", items: x.items.filter((v) => v && ID_RE.test(v.id)) }));
+    state.park = (Array.isArray(sess.park) ? sess.park : []).filter((x) => x && typeof x === "object" && ID_RE.test(x.id) && !x.tw).slice(0, 80);
     state.t = 0;
     liveAt = Number(sess.liveAt) || Date.now();
     setTimeout(autoRefresh, 4000);
@@ -7599,7 +8111,7 @@
     writeSession(null);
     SW.tvActive = false;
     watchButtons(true); setTimeout(syncButtons, 0);
-    document.documentElement.classList.remove("ytv", "ytv-still");
+    document.documentElement.classList.remove("ytv", "ytv-still", "ytv-nocur", "ytv-curb"); clearInterval(curT); curT = 0;
     document.documentElement.removeAttribute("data-ytv"); document.documentElement.removeAttribute("data-ytv-bar");
     document.documentElement.style.overflow = "";
     document.documentElement.style.overscrollBehaviorX = ""; if (document.body) document.body.style.overscrollBehaviorX = "";
@@ -7726,6 +8238,14 @@
     if (hb && hb.parentNode === buttons && (!avatar || hb.nextElementSibling === avatar)) return;
     const b = hb || makeHeaderButton();
     avatar ? buttons.insertBefore(b, avatar) : buttons.appendChild(b);
+  };
+  // every button that should be on the page is (where YouTube has drawn the place for it)
+  const buttonsSettled = () => {
+    const pr = btnPrefs(); if (!pr.on) return true;
+    if (pr.s && document.querySelector("ytd-guide-renderer #sections") && !document.getElementById("ytv-entry")) return false;
+    if (pr.s && document.querySelector("ytd-mini-guide-renderer #items") && !document.getElementById("ytv-mini")) return false;
+    if (pr.h) { const hb = document.getElementById("ytv-header"); if (!hb || !hb.isConnected || !document.querySelector("ytd-masthead #buttons")) return false; }
+    return true;
   };
 
   // Health check (Settings → Health check): every way YTV reads YouTube, tried for real from this tab, with how long
@@ -7863,10 +8383,15 @@
   // (at most 4 times a second: YouTube's page changes constantly while a video plays, and checking every frame costs battery)
   let syncQ = 0;
   // (not while TV is on: the page is covered, and YouTube's player changes the page all the time)
-  const btnObs = new MutationObserver(() => { if (!syncQ && !ui) syncQ = setTimeout(() => { syncQ = 0; syncButtons(); }, 250); });
-  watchButtons = (on) => { if (on) btnObs.observe(document.documentElement, { childList: true, subtree: true }); else { btnObs.disconnect(); clearTimeout(syncQ); syncQ = 0; } };
+  // Once everything is in place the watching stops (YouTube changes its page hundreds of times a second while a video
+  // plays: no need to hear about every one of them). A page change, or the check every 2 s, starts it again if YouTube
+  // redrew its header or sidebar without the buttons.
+  let btnWatching = false;
+  const btnObs = new MutationObserver(() => { if (!syncQ && !ui) syncQ = setTimeout(() => { syncQ = 0; syncButtons(); if (buttonsSettled()) { btnObs.disconnect(); btnWatching = false; } }, 250); });
+  watchButtons = (on) => { if (on) { if (!btnWatching) { btnObs.observe(document.documentElement, { childList: true, subtree: true }); btnWatching = true; } } else { btnObs.disconnect(); btnWatching = false; clearTimeout(syncQ); syncQ = 0; } };
   watchButtons(!ui);
-  setInterval(() => { if (!ui) syncButtons(); }, 5000); // a slow safety net
+  setInterval(() => { if (ui || document.hidden) return; syncButtons(); if (!buttonsSettled()) watchButtons(true); }, 2000); // a light safety net
+  document.addEventListener("yt-navigate-finish", () => { if (!ui) watchButtons(true); });
   checkHash();
   load();
 })();

@@ -29,15 +29,20 @@ js = {f: c for f, c in code.items() if f.endswith(".js")}
 
 # 1. Manifest
 m = json.loads(code["manifest.json"])
-check("manifest: only the 'storage' permission", m.get("permissions") == ["storage"], m.get("permissions"))
+# Twitch Extensions (optional): the browser's own header rule, only for frames from Twitch, only in the one YouTube tab that asks, only with your OK
+check("manifest: only the 'storage' permission (and, for Twitch Extensions, a per-tab rule for Twitch's frames)", (m.get("permissions") == ["storage"] or (m.get("permissions") == ["storage", "declarativeNetRequestWithHostAccess"] and "updateSessionRules" in js["src/background.js"] and 'condition: { tabIds: [tab], requestDomains: ["twitch.tv", "ext-twitch.tv"], resourceTypes: ["sub_frame"] }' in js["src/background.js"] and 'if (missing.length) return { ok: false, error: "no-access: "' in js["src/background.js"] and "chrome.permissions.contains({ origins: [o] })" in js["src/background.js"])), m.get("permissions"))
 hosts = m.get("host_permissions", [])
 check("manifest: host access limited to YouTube", hosts == ["https://www.youtube.com/*"], hosts)
 for cs in m.get("content_scripts", []):
     if cs["js"] == ["src/twitch-frame.js"]:  # Twitch Live: a small helper inside Twitch's player, which itself only acts when YouTube embeds it
-        check("manifest: the Twitch player helper runs only in Twitch's player", cs["matches"] == ["https://player.twitch.tv/*"] and 'anc[0] !== PARENT) return;' in js["src/twitch-frame.js"] and 'const PARENT = "https://www.youtube.com";' in js["src/twitch-frame.js"])
+        check("manifest: the Twitch player helper runs only in Twitch's player", cs["matches"] in (["https://player.twitch.tv/*"], ["https://player.twitch.tv/*", "https://www.twitch.tv/*"]) and 'anc[0] !== PARENT) return;' in js["src/twitch-frame.js"] and 'const PARENT = "https://www.youtube.com";' in js["src/twitch-frame.js"])
+        continue
+    if cs["js"] == ["src/twitch-ext-frame.js"]:  # Twitch Extensions: passes the mouse, scrolls and keys on to YTV, only inside YTV's Twitch page on YouTube
+        e = js["src/twitch-ext-frame.js"]
+        check("manifest: the Twitch extension helper runs only in Twitch's extension frames, inside YouTube", cs["matches"] == ["https://*.ext-twitch.tv/*"] and 'anc[anc.length - 1] !== PARENT' in e and 'const PARENT = "https://www.youtube.com";' in e and len(re.findall(r"\bsay\(\{", e)) <= 7)
         continue
     check(f"manifest: content script {cs['js']} runs only on YouTube", all(re.fullmatch(r"https://(www\.|m\.)?youtube(-nocookie)?\.com/\*", u) for u in cs["matches"]))
-check("manifest: no optional permissions except Twitch Live's (asked for only when you switch it on, or pick a streamer to hear about)", m.get("optional_permissions", []) in ([], ["notifications", "alarms"]) and m.get("optional_host_permissions", []) in ([], ["https://gql.twitch.tv/*"]), m.get("optional_host_permissions"))
+check("manifest: no optional permissions except Twitch Live's (asked for only when you switch it on, or pick a streamer to hear about)", m.get("optional_permissions", []) in ([], ["notifications", "alarms"]) and m.get("optional_host_permissions", []) in ([], ["https://gql.twitch.tv/*"], ["https://gql.twitch.tv/*", "https://*.twitch.tv/*", "https://*.ext-twitch.tv/*"]), m.get("optional_host_permissions"))
 check("manifest: not reachable by other sites/extensions (no externally_connectable)", "externally_connectable" not in m)
 check("manifest: only the settings page can be shown inside a page, and only inside YouTube (settings over TV)", m.get("web_accessible_resources", []) in ([], [{"resources": ["settings.html"], "matches": ["https://www.youtube.com/*"], "use_dynamic_url": True}]), m.get("web_accessible_resources"))
 check("manifest: no auto-update URL (nothing is downloaded later)", "update_url" not in m)
@@ -70,7 +75,7 @@ for f, c in js.items():
         ok = len(re.findall(r"new WebSocket\(", c)) == 1 and "new WebSocket(SW.TWITCH_CHAT_WS)" in c and 'ws.send("NICK justinfan"' in c
         check(f"{f}: its only connection is Twitch's chat, read only (if the background can't reach it)", ok and 'SW.TWITCH_CHAT_WS = "wss://irc-ws.chat.twitch.tv:443";' in js["src/common.js"])
         continue
-    if f == "src/background.js" and set(hits) <= {"fetch", "WebSocket"}:
+    if f == "src/background.js" and set(hits) <= {"fetch", "WebSocket", "chrome.declarativeNetRequest"}:
         # Twitch Live: one request to Twitch's public GQL address (no cookies, only with your permission), one to the
         # emote services' fixed public addresses (no cookies), and one read-only, anonymous chat connection
         calls = re.findall(r"\bfetch\(", c)
@@ -95,6 +100,7 @@ for f, c in code.items():
     # The SVG namespace is a fixed identifier for creating SVG elements; it is never fetched.
     # Allowed: youtube.com itself, the SVG namespace identifier, and video thumbnails from i.ytimg.com (YouTube's image server).
     bad = sorted({u for u in URL.findall(c) if not re.match(r"https://([a-z]+\.)?youtube(-nocookie)?\.com\b", u)
+                  and u not in ("https://*.twitch.tv/*", "https://*.ext-twitch.tv/*")  # Twitch Extensions: the permission asked for when you switch them on
                   and u not in ("https://gql.twitch.tv/gql", "https://player.twitch.tv/", "https://gql.twitch.tv/*", "https://gql.twitch.tv", "https://player.twitch.tv", "https://www.twitch.tv/", "https://player.twitch.tv/*", "https://usher.ttvnw.net", "https://static-cdn.jtvnw.net", "https://www.twitch.tv/*", "https://www.twitch.tv")  # (Twitch preconnect hints)
                   and not u.startswith("https://www.twitch.tv/embed/$")
                   and u not in ("https://recent-messages.robotty.de/api/v2/recent-messages/", "https://recent-messages.robotty.de", "https://api.betterttv.net/3/cached/", "https://api.frankerfacez.com/v1/", "https://7tv.io/v3/", "https://api.betterttv.net", "https://api.frankerfacez.com", "https://7tv.io")
@@ -124,6 +130,7 @@ for f, c in js.items():
             if m.group(1) == "`https://www.twitch.tv/embed/${encodeURIComponent(v.login)}/chat?parent=www.youtube.com&darkpopout`": continue  # Twitch's own chat for the stream that's on
             if m.group(1) == "src" and "const src = twSrc(v, warm); f.src = src;" in c and "return `${TW_PLAYER}?${what}&parent=www.youtube.com&" in c and "if (!(v.vod ? TW_VOD.test(v.vod) : TW_LOGIN.test(v.login))) return null;" in c: continue  # Twitch's own player (a channel or a past broadcast, both checked)
             if m.group(1) == "src" and 'const TW_PLAYER = "https://player.twitch.tv/"' in c and "const src = `${TW_PLAYER}?channel=${encodeURIComponent(v.login)}&parent=www.youtube.com" in c: continue  # Twitch's own player, for Twitch Live
+            if m.group(1) == "full" and 'const twFullSrc = (v) => `${TW_SITE}/${encodeURIComponent(v.login)}?ytvfull=1' in c and 'TW_SITE = "https://www.twitch.tv", TW_EXT = ' in c and "const twFullWanted = (v, warm) => !!(cfg.tv.twitch.ext && !warm && !v.vod && TW_LOGIN.test(v.login) && twFullFor(v.login));" in c: continue  # Twitch's full page for a live stream (Extensions on)
             if m.group(1) == "url" and "const url = EMOTE_URL[kind](id); i.src = url;" in c and "if (!EMOTE_OK.test(id) || !EMOTE_URL[kind])" in c: continue  # an emote picture from the emote service's image server
             if m.group(1).startswith('chrome.runtime.getURL("settings.html" + ') and f == "src/ytv.js": continue  # YTV's own settings page, over TV
             if m.group(1) == "yurl" and r'const ytPic = (url) => { const yurl = String(url || ""); if (!/^https:\/\/yt3\.(ggpht|googleusercontent)\.com\//.test(yurl)) return null;' in c: continue  # a channel's picture, through the one helper that checks it comes from YouTube's picture server
@@ -132,7 +139,9 @@ for f, c in js.items():
             check(f"frames in {f} only load YouTube", "ORIGIN" in m.group(1), m.group(1))
     if "postMessage(" in c:
         bad = [line.strip()[:80] for line in c.splitlines() if "postMessage(" in line and not re.search(r"\bport\.postMessage\(", line) and not re.search(r",\s*ORIGIN\);", line) and not (re.search(r",\s*PARENT\);", line) and 'const PARENT = "https://www.youtube.com";' in c)
-               and not (re.search(r",\s*TW_ORIGIN\);", line) and 'TW_ORIGIN = "https://player.twitch.tv";' in c)]  # Twitch Live: play / pause / volume / quality, only to Twitch's player
+               and not (re.search(r",\s*TW_ORIGIN\);", line) and 'TW_ORIGIN = "https://player.twitch.tv";' in c)
+               and not (re.search(r"if \(EXT_ORIGIN\.test\(to\) && f\.contentWindow\) try \{ f\.contentWindow\.postMessage\(\{ ytvTw: ", line) and re.search(r", to\); \} catch \{\}", line) and r"EXT_ORIGIN = /^https:\/\/[a-z0-9-]+\.ext-twitch\.tv$/" in c)  # Twitch Extensions: "the mouse rests", only to Twitch's extension frames, by their own origin
+               and not (re.search(r",\s*f\.dataset\.full \? TW_SITE : TW_ORIGIN\);", line) and 'TW_ORIGIN = "https://player.twitch.tv", TW_SITE = "https://www.twitch.tv", TW_EXT = ' in c)]  # Twitch Live: play / pause / volume / quality, only to Twitch's player
         check(f"messages from {f} are only sent to YouTube's origin", not bad, bad)
 
 # 6. Message listeners (attack surface)

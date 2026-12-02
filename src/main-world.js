@@ -14,6 +14,14 @@
   const tvOn = () => document.documentElement.hasAttribute("data-ytv") && location.pathname === "/watch";
   const emit = (evt, extra = {}) => document.dispatchEvent(new CustomEvent("ytv-evt", { detail: JSON.stringify({ evt, ...extra }) }));
   const tvPlayer = () => document.getElementById("movie_player");
+  // While YTV shows a Twitch stream full screen (the whole page, marked <html data-ytv-fs>), YouTube's page would see a
+  // full screen it didn't start and undo it at once: its calls to leave or change full screen are ignored for that time.
+  // Esc and YTV's own double-click / F still work (they don't go through this page's code).
+  const ytvOwnsFs = () => document.documentElement.getAttribute("data-ytv-fs") === "1" && document.fullscreenElement === document.documentElement;
+  for (const [proto, name] of [[Document.prototype, "exitFullscreen"], [Document.prototype, "webkitExitFullscreen"], [Element.prototype, "requestFullscreen"], [Element.prototype, "webkitRequestFullscreen"]]) {
+    const orig = proto[name]; if (typeof orig !== "function") continue;
+    proto[name] = function (...a) { if (ytvOwnsFs()) return Promise.resolve(); return orig.apply(this, a); };
+  }
   document.addEventListener("ytv-cmd", (e) => {
     if (!tvOn()) return;
     let c; try { c = JSON.parse(e.detail); } catch { return; }

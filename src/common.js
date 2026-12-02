@@ -7,7 +7,7 @@
   "use strict";
   const SW = (globalThis.SW = globalThis.SW || {});
 
-  SW.VERSION = "1.59.0";
+  SW.VERSION = "1.102.0";
   SW.ALLOWED_HOSTS = ["www.youtube.com", "m.youtube.com", "youtube.com"];
 
   SW.DEFAULT_CONFIG = Object.freeze({
@@ -106,7 +106,7 @@
   SW.chatMsg = (p) => {
     let text = p.text; const me = /^\u0001ACTION (.*)\u0001$/.exec(text); if (me) text = me[1];
     return { id: String(p.tags.id || "").slice(0, 40), user: p.user.slice(0, 25), name: String(p.tags["display-name"] || p.user).slice(0, 40), color: /^#[0-9a-f]{6}$/i.test(p.tags.color || "") ? p.tags.color : "",
-      emotes: String(p.tags.emotes || "").slice(0, 2000), text: text.slice(0, 500), me: !!me };
+      emotes: String(p.tags.emotes || "").slice(0, 2000), text: text.slice(0, 500), me: !!me, ts: Math.max(0, Number(p.tags["tmi-sent-ts"] || p.tags["rm-received-ts"]) || 0) };
   };
   SW.TWITCH_CHAT_WS = "wss://irc-ws.chat.twitch.tv:443";
   SW.TV_THEMES = { ytv: ["#f22a2a", "#1d1f26"], blue: ["#6474ff", "#20283a"], teal: ["#2bb3a3", "#16302d"], amber: ["#f1a93c", "#2b2418"], mono: ["#e6e6e6", "#1c1c1c"] };
@@ -180,11 +180,17 @@
       listOn: tv.listOn !== false, // the list menu on the right (off: its tabs live in the ∨ menu, and U opens that)
       gridSnapMs: 220, // how quickly the ∨ grid snaps open / closed (a touch slower since 1.32.2)
       gridPullPct: 10, // how far (of the screen) a pull has to bring the ∨ grid before it snaps
-      gridTopZone: tv.prefsV >= 9 ? clampInt(tv.gridTopZone, 0, 40, 4) : 4, // the ∨ grid closes when the pointer rests at the top this much of the screen (0: off)
+      gridTabPx: clampInt(tv.gridTabPx, 24, 120, 34), // the ∨ menu's tabs: how tall (their text grows with them)
+      gridTabTop: clampInt(tv.gridTabTop, 0, 400, 40), // how far down from the top of the screen they sit (px)
+      gridTabRound: clampInt(tv.gridTabRound, 0, 100, 55), // how round: 0 square corners, 100 fully round ends
+      gridGrow: clampInt(tv.gridGrow, 0, 12, 3), // a video under the mouse in the ∨ menu grows this much (%); 0: just the ring
+      battery: ["auto", "on", "off"].includes(tv.battery) ? tv.battery : "off", // battery saver: on battery only (auto), always, or never
+      hideMs: clampInt(tv.hideMs, 400, 15000, 1000), // the bars, the play bar and the mouse pointer hide this long after the mouse or a key was last used
+      gridTopZone: tv.prefsV >= 9 ? clampInt(tv.gridTopZone, 0, 40, 2) : 2, // the ∨ grid closes when the pointer rests at the top this much of the screen (0: off)
       listPullPx: 240, // how far to pull past the end of a list for more
       listPull: tv.prefsV >= 11 && ["off", "easy", "normal", "firm"].includes(tv.listPull) ? tv.listPull : "off", // (loading as you near the end is the default, once for older settings too) // pull past the end of a list for more videos (off: they load as you near the end) // a scroll on the video opens the ∨ grid (and at its top closes it): how deliberate it has to be
-      fsGridCols: clampInt(tv.fsGridCols, 2, 8, 3), // YouTube's own grid of videos in full screen: per row (3 is YouTube's)
-      swipeNextFirst: tv.swipeNextFirst === true, // swapped: a plain swipe (and A) plays next, with Shift it goes to your Feed
+      fsGridCols: clampInt(tv.fsGridCols, 2, 8, 5), // YouTube's own grid of videos in full screen: per row (3 is YouTube's)
+      swipeNextFirst: tv.swipeNextFirst !== false, // swapped: a plain swipe (and A) plays next, with Shift it goes to your Feed
       swipeMove: true, // (a video on your Feed is in no other list, so adding always moves it there)
       swipeAddColor: typeof tv.swipeAddColor === "string" && /^#[0-9a-f]{6}$/i.test(tv.swipeAddColor) ? tv.swipeAddColor.toLowerCase() : "#17864a",
       swipeNextColor: typeof tv.swipeNextColor === "string" && /^#[0-9a-f]{6}$/i.test(tv.swipeNextColor) ? tv.swipeNextColor.toLowerCase() : "#3d7be0", // Shift + swipe: plays next
@@ -231,7 +237,7 @@
       shortAge: tv.prefsV >= 6 && typeof tv.shortAge === "boolean" ? tv.shortAge : false, // "3w" instead of "3 weeks ago" in the list (off)
       contTab: tv.contTab !== false, // the Continue watching channel
       topIcons: typeof tv.topIcons === "boolean" ? tv.topIcons : typeof tv.textIcons === "boolean" ? tv.textIcons : true,
-      guideLayout: ["posters", "cards", "guide", "wall"].includes(tv.guideLayout) ? tv.guideLayout : "cards", // the channel overview (G)
+      guideLayout: ["posters", "cards", "guide", "wall"].includes(tv.guideLayout) ? tv.guideLayout : "wall", // the channel overview (G)
       tabIcons: typeof tv.tabIcons === "boolean" ? tv.tabIcons : true, // ready-made channels show as icons in the tab bar
       twitch: (() => { const t = isObj(tv.twitch) ? tv.twitch : {};
         const seed = t.seeded === true ? [] : SW.TWITCH_FOLLOWS; // once: the starter list (empty) joins the list
@@ -256,10 +262,13 @@
               if (Object.keys(e).length) out[k] = e;
             }
             return out; })() }; // the chat over the video: read only, with BetterTTV / FrankerFaceZ / 7TV emotes
-        const quality = ["chunked", "1080p60", "720p60", "720p30", "480p30", "360p30", "auto", "keep"].includes(t.quality) ? t.quality : "chunked";
+        const q0 = ["chunked", "1080p60", "720p60", "720p30", "480p30", "360p30", "auto", "keep"].includes(t.quality) ? t.quality : "1080p60";
+        const quality = (t.qv | 0) >= 1 ? q0 : q0 === "chunked" ? "1080p60" : q0; // (1080p by default; Source can still be picked)
         const logins0 = [...new Set([...strList(t.logins, 500, 25), ...seed].map((x) => x.toLowerCase().replace(/^@/, "")).filter((x) => /^[a-z0-9_]{2,25}$/.test(x)))].slice(0, 500);
         const alerts = [...new Set(strList(t.alerts, 500, 25).map((x) => x.toLowerCase()).filter((x) => logins0.includes(x)))]; // the streamers you want a note about when they go live
-        return { seeded: true, chat, quality, alerts, enabled: t.enabled === true, sort: t.sort === "viewers" ? "viewers" : "yours", notify: t.notify !== false, offline: t.offline !== false, logins: logins0 }; })(),
+        return { seeded: true, chat, quality, qv: 1, alerts, loud: clampInt(t.loud, 0, 12, 6), level: ["auto", "boost", "off"].includes(t.level) ? t.level : "auto", ext: t.ext === true, debug: t.debug === true, extSeenV: Math.max(0, Math.min(9, t.extSeenV | 0)), extSeen: (() => { const o = {}, src = t.extSeen && typeof t.extSeen === "object" ? t.extSeen : {}; // (streamer → [1 has extensions / 0 none, when YTV last looked])
+          for (const [k, v] of Object.entries(src).slice(-300)) if (/^[a-z0-9_]{2,25}$/.test(k) && Array.isArray(v) && (v[0] === 0 || v[0] === 1) && Number.isFinite(v[1])) o[k] = [v[0], v[1]];
+          return o; })(), enabled: t.enabled === true, sort: t.sort === "viewers" ? "viewers" : "yours", notify: t.notify !== false, offline: t.offline !== false, logins: logins0 }; })(),
       trail: tv.prefsV >= 6 ? clampInt(tv.trail, 0, 1000, 20) : 20, // what you watched on a channel, folded away under "Watched" above what's playing
       pins: (() => { const p = [...new Set(strList(tv.pins, 60, 24).filter((id) => /^[\w-]{1,24}$/.test(id)))].slice(0, 40);
         if (!(tv.prefsV >= 7) && tv.contTab !== false && !p.includes("__cont")) p.unshift("__cont"); // Continue watching is a channel now: it keeps its tab
@@ -281,7 +290,7 @@
           // padding, up and down / at the sides (one number before 1.14)
           topPadY: clampInt(l.topPadY ?? l.topPad, 0, 400, 12), topPadX: clampInt(l.topPadX ?? (Number.isFinite(Number(l.topPad)) ? Math.round(Number(l.topPad) * 1.5) : undefined), 0, 400, 20),
           // the soft fade: how far below the bar it reaches, how far down the blur goes (part of the fade), how dark it starts
-          topFade: clampInt(l.topFade, 0, 600, 40), topBlurReach: 100, topBg: hex(l.topBg, ""), topAlpha: clampInt(l.topAlpha, 0, 100, 60), topBlur: clampInt(l.topBlur, 0, 200, 20),
+          topFade: clampInt(l.topFade, 0, 600, 40), topBlurReach: 100, topBg: hex(l.topBg, ""), topAlpha: clampInt(l.topAlpha, 0, 100, 50), topBlur: clampInt(l.topBlur, 0, 200, 20),
           topTitlePx: clampInt(l.topTitlePx, 6, 120, 20), topMetaPx: clampInt(l.topMetaPx, 6, 120, 13),
           panelAlpha: clampInt(l.panelAlpha, 0, 100, glassOff ? 100 : 70), panelBlur: clampInt(l.panelBlur, 0, 200, glassOff ? 0 : 12),
           panelRadius: clampInt(l.panelRadius, 0, 400, 0), panelGap: clampInt(l.panelGap, 0, 800, 0),

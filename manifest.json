@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "YTV",
   "short_name": "YTV",
-  "version": "1.59.0",
+  "version": "1.102.0",
   "description": "Watch YouTube like TV: your own channels that keep playing, with a swipeable list of what's next. 100% local.",
   "minimum_chrome_version": "114",
   "icons": {
@@ -12,7 +12,8 @@
     "128": "icons/icon-128.png"
   },
   "permissions": [
-    "storage"
+    "storage",
+    "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [
     "https://www.youtube.com/*"
@@ -54,10 +55,21 @@
     },
     {
       "matches": [
-        "https://player.twitch.tv/*"
+        "https://player.twitch.tv/*",
+        "https://www.twitch.tv/*"
       ],
       "js": [
         "src/twitch-frame.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://*.ext-twitch.tv/*"
+      ],
+      "js": [
+        "src/twitch-ext-frame.js"
       ],
       "all_frames": true,
       "run_at": "document_start"
@@ -79,7 +91,9 @@
     "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob: data: https://yt3.ggpht.com https://yt3.googleusercontent.com; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src https://www.youtube.com https://gql.twitch.tv wss://irc-ws.chat.twitch.tv https://api.betterttv.net https://api.frankerfacez.com https://7tv.io https://recent-messages.robotty.de"
   },
   "optional_host_permissions": [
-    "https://gql.twitch.tv/*"
+    "https://gql.twitch.tv/*",
+    "https://*.twitch.tv/*",
+    "https://*.ext-twitch.tv/*"
   ],
   "optional_permissions": [
     "notifications",

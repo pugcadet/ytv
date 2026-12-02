@@ -158,7 +158,7 @@
           const info = (v.videoInfo && v.videoInfo.runs || []).map((r) => r.text).filter((t) => t && t.trim() !== "•");
           const progress = progressOf(v);
           add({ id: v.videoId, title: text(v.title), channel: owner[0] && !isStat(owner[0].text) ? owner[0].text : "", creator: handleFrom(be),
-            len: text(v.lengthText), age: text(v.publishedTimeText) || info.find((t) => AGE_RE.test(t)) || "", progress, watched: progress >= 90, ...fbField(v) });
+            len: text(v.lengthText), age: text(v.publishedTimeText) || info.find((t) => AGE_RE.test(t)) || "", progress, watched: progress >= 90, ...(/VERIFIED/.test(JSON.stringify(v.ownerBadges || "")) ? { vf: 1 } : {}), ...fbField(v) });
           continue;
         }
         if (k === "lockupViewModel" && v && v.contentId && /VIDEO/.test(v.contentType || "")) {
@@ -181,7 +181,8 @@
           const parts = rows.flat();
           const age = parts.find((p) => AGE_RE.test(p)) || (rows.length > 1 ? rows[rows.length - 1].slice(-1)[0] : "");
           const progress = progressOf(v);
-          add({ id: v.contentId, title: text(meta.title), channel, creator, len: badge ? text(badge.text) : "", age: age || "", progress, watched: progress >= 90, ...fbField(v) });
+          const vf = /"(CHECK_CIRCLE_FILLED|AUDIO_BADGE|CHECK_CIRCLE_THICK)"/.test(JSON.stringify(findKey(meta, "metadata") || meta)); // (the check (or music note) YouTube puts after a verified channel's name)
+          add({ id: v.contentId, title: text(meta.title), channel, creator, len: badge ? text(badge.text) : "", age: age || "", progress, watched: progress >= 90, ...(vf ? { vf: 1 } : {}), ...fbField(v) });
           continue;
         }
         if (v && typeof v === "object") stack.push(v);
