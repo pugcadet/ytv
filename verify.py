@@ -135,6 +135,7 @@ for f, c in js.items():
             if m.group(1).startswith('chrome.runtime.getURL("settings.html" + ') and f == "src/ytv.js": continue  # YTV's own settings page, over TV
             if m.group(1) == "yurl" and r'const ytPic = (url) => { const yurl = String(url || ""); if (!/^https:\/\/yt3\.(ggpht|googleusercontent)\.com\//.test(yurl)) return null;' in c: continue  # a channel's picture, through the one helper that checks it comes from YouTube's picture server
             if m.group(1) == "safe" and r'const twPic = (url) => { const safe = String(url || ""); if (!/^https:\/\/static-cdn\.jtvnw\.net\//.test(safe)) return null;' in c: continue  # a Twitch picture, through the one helper that checks it comes from Twitch's image server
+            if m.group(1) == "pic" and r"const SOON_OK = /^https:\/\/(i\.ytimg\.com\/vi\/|static-cdn\.jtvnw\.net\/)/;" in c and "if (!SOON_OK.test(src)) return;" in c and "if (SOON_OK.test(pic)) i.src = pic;" in c: continue  # a video's picture, fetched a little ahead, only from YouTube's or Twitch's image server
             if m.group(1) == "u.avatar" and r'if (/^https:\/\/static-cdn\.jtvnw\.net\//.test(u.avatar || ""))' in c: continue  # a streamer's picture, checked to come from Twitch's image server
             check(f"frames in {f} only load YouTube", "ORIGIN" in m.group(1), m.group(1))
     if "postMessage(" in c:

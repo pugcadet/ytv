@@ -280,7 +280,8 @@
       return cfg.tv.twitch.sort === "yours" ? items.slice().sort((a, b) => L.indexOf(a.login) - L.indexOf(b.login)) : items.slice().sort((a, b) => (b.viewers || 0) - (a.viewers || 0));
     };
     // who's offline goes below, greyed, in your order (Settings: Twitch → show who's offline)
-    const withOffline = (live) => (cfg.tv.twitch.offline ? [...live, ...order(twitchCache.offline || []).filter((v) => cfg.tv.twitch.logins.includes(v.login))] : live);
+    const once = (list) => { const seen = new Set(); return list.filter((v) => v && !seen.has(v.id) && seen.add(v.id)); }; // (each streamer once; the live entry wins)
+    const withOffline = (live) => once(cfg.tv.twitch.offline ? [...live, ...order(twitchCache.offline || []).filter((v) => cfg.tv.twitch.logins.includes(v.login))] : live);
     if (!force && Date.now() - twitchCache.at < 60 * 1000) return withOffline(order(twitchCache.items.filter((v) => cfg.tv.twitch.logins.includes(v.login))));
     let r = null;
     if (staleCheck()) return withOffline(order(twitchCache.items.filter((v) => cfg.tv.twitch.logins.includes(v.login))));
@@ -656,7 +657,8 @@
     .ownbar .bar{bottom:112px}
     .desc .dts,.desc .dts:hover,.desc .dts:focus-visible,.com .dts,.com .dts:hover,.com .dts:focus-visible{display:inline;min-height:0;padding:0;border:0;border-radius:0;background:none;outline:0;color:#8fbcff;font:inherit;cursor:pointer;transition:color .15s}
     .desc .dts:hover,.desc .dts:focus-visible,.com .dts:hover,.com .dts:focus-visible{color:#c4dcff}
-    .vgi{opacity:0;transition:opacity .22s ease} .vgi.in{opacity:1}
+    .vgi{opacity:0;transition:opacity .15s ease} .vgi.in{opacity:1}
+    .vgrid.vscroll .vgi{transition:none} /* (while scrolling: a picture that arrives just shows) */
     /* dragging a tile to another place in the ∨ menu */
     .vgghost{position:absolute;z-index:20;margin:0;pointer-events:none;opacity:.96;border-radius:10px;background:#111 center/cover no-repeat;box-shadow:0 14px 34px rgba(0,0,0,.6);will-change:transform}
     .vgt.vslot{opacity:.22}
@@ -798,7 +800,7 @@
     @keyframes lspin2{to{transform:rotate(360deg)}}
     .vgref[hidden]{display:none}
     /* its background stays full screen and only fades (the grid slides over it) */
-    .vgbg{position:absolute;inset:0;z-index:6;pointer-events:none;opacity:0;will-change:opacity;background:linear-gradient(180deg,rgba(0,0,0,.72),rgba(0,0,0,.9) 30%,rgba(0,0,0,.94));backdrop-filter:blur(calc(14px * var(--bk,1)))}
+    .vgbg{position:absolute;inset:0;z-index:6;pointer-events:none;opacity:0;will-change:opacity;background:linear-gradient(180deg,rgba(0,0,0,.8),rgba(0,0,0,.93) 30%,rgba(0,0,0,.96))}
     .vgbg[hidden]{display:none}
     .vgrid.gmoving{pointer-events:none} .vgrid.gmoving .vgt .vgp,.vgrid.vscroll .vgt .vgp{transition:none} .vgrid.gmoving .vgt .vgp{transform:none!important;box-shadow:none!important;will-change:auto!important}
     .vgfoot{position:absolute;left:0;right:0;bottom:0;height:min(110px,14vh);z-index:6;pointer-events:none;opacity:0;background:linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.55) 55%,rgba(0,0,0,.85))}
@@ -812,7 +814,7 @@
     .vgtabs::-webkit-scrollbar{display:none}
     .vgtabs[hidden]{display:none}
     .vgtabs .tab{min-height:var(--vgth,46px);max-width:calc(var(--vgth,46px) * 6);padding:0 var(--vgtpad,20px);border-radius:var(--vgtr,23px);background:rgba(255,255,255,.1);color:#e8ebf2;font-size:var(--vgtfs,16px);font-weight:600}
-    .vgtabs .tab:not([aria-selected="true"]),.vgrid .vgx{backdrop-filter:blur(12px) saturate(1.2);-webkit-backdrop-filter:blur(12px) saturate(1.2)} /* (frosted: the videos scrolling under them blur) */
+    .vgtabs .tab:not([aria-selected="true"]),.vgrid .vgx{background-color:rgba(34,37,46,.92)} /* (solid: frosting them redid a blur for every pixel the videos scrolled under them) */
     .vgrid.gmoving .vgtabs .tab,.vgrid.gmoving .vgx{backdrop-filter:none;-webkit-backdrop-filter:none} /* (none while it slides: smoother) */
     .vgtabs .tab:hover{background:rgba(255,255,255,.2);color:#fff}
     .vgtabs .tab[aria-selected="true"]{background:#f1f1f1;color:#0f0f0f}
@@ -2901,6 +2903,7 @@
     // the video you were watching when you clicked something in another tab stays at the top of its tab (watched or not),
     // so going back to it is one click
     if (wasV) items = [wasV, ...items.filter((v) => v.id !== wasV.id)]; // (first, also when sorting would put a watched one last; until you drag it elsewhere)
+    { const seen = new Set(); items = items.filter((v) => v && !seen.has(v.id) && seen.add(v.id)); } // (each video or stream once, in every list)
     return { kind, c, x, items, fTotal, fOn, feedTab, loading: false };
   };
   const drawList = (tab, fresh) => {
@@ -5187,6 +5190,7 @@
       const cur = current(), byId = new Map(items.map((v) => [v.id, v]));
       const next = items.slice();
       if (cur && !byId.has(cur.id)) next.splice(Math.min(state.pos, next.length), 0, cur); // it just ended: keep it until you move on
+      { const seen = new Set(); for (let i = 0; i < next.length; i++) { if (seen.has(next[i].id)) { next.splice(i, 1); i--; } else seen.add(next[i].id); } } // (never the same stream twice)
       const nowV = cur && cur.tw && !cur.vod ? byId.get(cur.id) : null, endedNow = !!(cur && cur.tw && !cur.vod && (!nowV || nowV.off));
       if (!endedNow) state.twEnd = null;
       else if (!state.twEnd || state.twEnd.id !== cur.id) state.twEnd = { id: cur.id, at: Date.now(), done: false };
@@ -6314,10 +6318,13 @@
   const gridTile = (v, kind, c) => {
     const a = el("div", "vgt"); a.tabIndex = 0; a.dataset.id = v.id; a.setAttribute("role", "button");
     if (v.off) a.classList.add("voff"); // (a streamer who's offline: greyed out, as in the list)
-    const pic = el("div", "vgp"), sl = el("div", "vgs"), img = el("img"); img.alt = ""; img.loading = grid.tiles.size < 40 ? "eager" : "lazy"; img.decoding = "async"; // (the first screens load at once, not as they scroll into view)
+    const pic = el("div", "vgp"), sl = el("div", "vgs"), img = el("img"); img.alt = ""; img.decoding = "async";
     img.addEventListener("error", () => { img.style.visibility = "hidden"; });
     img.className = "vgi"; img.addEventListener("load", () => img.classList.add("in"), { once: true });
-    if (v.tw) { if (/^https:\/\/static-cdn\.jtvnw\.net\//.test(v.thumb || "")) img.src = v.thumb; } else if (ID_RE.test(v.id)) img.src = `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`;
+    // (the first screens at once; the rest as they come within two screens of view, so they're in before you get there.
+    // The browser's own "lazy" waited until a picture was almost on screen, which showed black squares while scrolling)
+    const src0 = v.tw ? (/^https:\/\/static-cdn\.jtvnw\.net\//.test(v.thumb || "") ? v.thumb : "") : ID_RE.test(v.id) ? `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg` : "";
+    if (src0) soonSrc(img, src0, grid.tiles.size < 40 || !ui ? null : ui.vgrid);
     sl.append(img);
     if (v.tw && !v.off && v.viewers) { // how many watch, with an eye (as in the list)
       const d = el("span", "vgd vgeye"); d.title = `${v.viewers.toLocaleString()} watching`; d.append(icon("eye"), document.createTextNode(Intl.NumberFormat(undefined, { notation: "compact" }).format(v.viewers))); sl.append(d);
@@ -6406,6 +6413,19 @@
     best.scrollIntoView({ block: "nearest", behavior: motionOn() ? "smooth" : "auto" });
     return true;
   };
+  const soonIO = new Map();
+  // (only pictures from YouTube's and Twitch's image servers)
+  const SOON_OK = /^https:\/\/(i\.ytimg\.com\/vi\/|static-cdn\.jtvnw\.net\/)/;
+  const soonSrc = (img, src, root) => {
+    if (!SOON_OK.test(src)) return;
+    if (!root || typeof IntersectionObserver !== "function") { const pic = src; img.src = pic; return; }
+    let io = soonIO.get(root);
+    if (!io) {
+      io = new IntersectionObserver((ents) => { for (const en of ents) if (en.isIntersecting) { const i = en.target; io.unobserve(i); const pic = i.dataset.src || ""; delete i.dataset.src; if (SOON_OK.test(pic)) i.src = pic; } }, { root, rootMargin: "200% 0px 200% 0px" });
+      soonIO.set(root, io);
+    }
+    img.dataset.src = src; io.observe(img);
+  };
   const shakeTile = (a) => { if (a._api) rowMark(a._api, "no"); };
   // Drag a tile to another place (mouse): the list's order changes with it, exactly as dragging a row in the list does.
   const gridDrag = (a, e) => {
@@ -6490,8 +6510,9 @@
     // (what you've already watched isn't shown here: only what's playing and what's still to come)
     const qi = L.kind === "live" ? new Map(state.queue.map((v, i) => [v.id, i])) : null;
     const items = qi ? L.items.filter((v) => { if (cur && v.id === cur.id) return true;  if (v.tw) return true; const i = qi.has(v.id) ? qi.get(v.id) : -1; return !(i >= 0 && i < state.pos) && !v.w && !played.has(v.id); }) : L.items;
-    const want = [], comeIn = new Set();
+    const want = [], comeIn = new Set(), shown = new Set();
     for (const v of items) {
+      if (shown.has(v.id)) continue; shown.add(v.id); // (the same video or stream twice in a list: shown once)
       let t = grid.tiles.get(v.id);
       if (t && t._v !== v && !t._sw.classList.contains("gone") && !t._leaving && t._kind === L.kind && t._look === tileLook(v)) { t._re(v); t._v = v; }
       const made = !t || t._v !== v || t._sw.classList.contains("gone") || t._kind !== L.kind || t._c !== L.c; // (from another tab's list: its own actions, so dragging and swiping act on this list)
@@ -6784,7 +6805,8 @@
     if (ui.vgrid) return ui.vgrid;
     const box = el("div", "vgrid"); box.hidden = true; box.setAttribute("role", "dialog"); box.setAttribute("aria-label", "Videos");
     let vsAt = 0;
-    box.addEventListener("scroll", () => { gridNearEnd(); vsAt = performance.now(); box.classList.add("vscroll"); }, { passive: true });
+    let neRaf = 0; // (near the end? looked at once a frame, not for every scroll step)
+    box.addEventListener("scroll", () => { if (!neRaf) neRaf = requestAnimationFrame(() => { neRaf = 0; gridNearEnd(); }); vsAt = performance.now(); if (!box.classList.contains("vscroll")) box.classList.add("vscroll"); }, { passive: true });
     // (the tile under the pointer lights up again only once you move the mouse after scrolling has stopped: a resting
     // trackpad's tiny scrolls no longer switch the highlight off and on, which is what made tiles pulse)
     box.addEventListener("pointermove", (e) => { if (box.classList.contains("vscroll") && performance.now() - vsAt > 140 && (Math.abs(e.movementX) + Math.abs(e.movementY)) > 1) box.classList.remove("vscroll"); }, { passive: true }); // (Load more: when I near the end)
@@ -7966,6 +7988,7 @@
     document.addEventListener("fullscreenchange", onFullscreenChange);
     if (document.fullscreenElement) onFullscreenChange(); // opened while already in full screen: it shows inside it (and stays full screen)
     startTwitchWatch();
+    prewarmTabs(); // (your other pinned tabs, quietly, a few seconds in)
     // Home, ready before you look: its tab and its card in the overview aren't empty (one more try if YouTube sent nothing)
     setTimeout(() => {
       const h = chanById(HOME_ID);
